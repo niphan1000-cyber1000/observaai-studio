@@ -35,14 +35,17 @@ Enterprise-grade **AI-powered Infrastructure Observability Platform** built as a
 ## Local Development
 
 ```bash
-# Install dependencies
-npm install --legacy-peer-deps
+# Install dependencies deterministically (uses committed package-lock.json)
+npm ci
 
 # Start development server
 npm run dev
 
 # Run unit tests
-npx tsx --test src/utils/observability.test.ts
+npm test
+
+# Validate generated YAML alert rules and Grafana dashboard JSON
+npm run validate:exports
 
 # Type-check and build production bundle
 npm run lint && npm run build

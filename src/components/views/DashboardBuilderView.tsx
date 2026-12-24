@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react';
 import type {
   GrafanaDashboardConfig,
   GrafanaPanelConfig,
   GrafanaPanelType,
 } from '../../types/observability';
-import { buildGrafanaDashboardJson } from '../../utils/generators';
+import {
+  buildGrafanaDashboardJson,
+  validateGrafanaDashboardJson,
+} from '../../utils/generators';
 import { CodePanel } from '../ui/CodePanel';
 
 interface DashboardBuilderViewProps {
@@ -17,9 +20,14 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
   const [newTitle, setNewTitle] = useState('');
   const [newType, setNewType] = useState<GrafanaPanelType>('timeseries');
   const [newPromql, setNewPromql] = useState('');
+  const [newUnit, setNewUnit] = useState('percent');
   const [formError, setFormError] = useState('');
 
   const generatedJson = useMemo(() => buildGrafanaDashboardJson(config), [config]);
+  const validation = useMemo(
+    () => validateGrafanaDashboardJson(generatedJson),
+    [generatedJson]
+  );
   const enabledCount = config.panels.filter((p) => p.enabled).length;
 
   const togglePanel = (id: string) => {
@@ -49,7 +57,7 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
       type: newType,
       promql: newPromql.trim(),
       legendFormat: '{{instance}}',
-      unit: newType === 'stat' ? 'short' : 'percent',
+      unit: newUnit,
       gridW: newType === 'stat' ? 6 : 12,
       gridH: newType === 'stat' ? 5 : 8,
       description: 'Custom panel created in ObservaAI Studio.',
@@ -67,7 +75,7 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
           Grafana Dashboard JSON Builder
         </h2>
         <p className="text-sm text-slate-400">
-          Schema v39 importable JSON generator · Configure panels client-side and import directly into Grafana
+          Schema v39 importable JSON generator · Local schema checks included (verify final import inside your Grafana instance)
         </p>
       </div>
 
@@ -141,40 +149,46 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
               </h3>
               <span className="text-xs text-slate-500">Toggle to include in JSON</span>
             </div>
-            <ul className="divide-y divide-slate-800">
-              {config.panels.map((panel) => (
-                <li
-                  key={panel.id}
-                  className="px-5 py-3.5 flex items-start justify-between gap-4 hover:bg-slate-800/30"
-                >
-                  <label className="flex items-start gap-3 min-w-0 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={panel.enabled}
-                      onChange={() => togglePanel(panel.id)}
-                      className="mt-1 accent-orange-500 cursor-pointer"
-                    />
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-medium text-slate-100">{panel.title}</p>
-                      <p className="text-xs text-slate-400">
-                        {panel.type} · {panel.gridW}x{panel.gridH} grid · unit {panel.unit}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500 truncate max-w-md">
-                        {panel.promql}
-                      </p>
-                    </div>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => removePanel(panel.id)}
-                    aria-label={`Remove panel ${panel.title}`}
-                    className="p-1.5 text-slate-500 hover:text-red-400 transition-colors shrink-0 cursor-pointer"
+            {config.panels.length === 0 ? (
+              <div className="px-5 py-8 text-center text-xs text-slate-400">
+                No panels configured yet. Use the form below to add your first panel.
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-800">
+                {config.panels.map((panel) => (
+                  <li
+                    key={panel.id}
+                    className="px-5 py-3.5 flex items-start justify-between gap-4 hover:bg-slate-800/30"
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+                    <label className="flex items-start gap-3 min-w-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={panel.enabled}
+                        onChange={() => togglePanel(panel.id)}
+                        className="mt-1 accent-orange-500 cursor-pointer"
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-sm font-medium text-slate-100">{panel.title}</p>
+                        <p className="text-xs text-slate-400">
+                          {panel.type} · {panel.gridW}x{panel.gridH} grid · unit {panel.unit}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 truncate max-w-md">
+                          {panel.promql}
+                        </p>
+                      </div>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => removePanel(panel.id)}
+                      aria-label={`Remove panel ${panel.title}`}
+                      className="p-1.5 text-slate-500 hover:text-red-400 transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           {/* Add panel form */}
@@ -184,7 +198,7 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
           >
             <h3 className="text-sm font-semibold text-slate-100">Add Custom Panel</h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2 space-y-1">
+              <div className="space-y-1">
                 <label htmlFor="new-panel-title" className="text-xs text-slate-400">
                   Panel Title
                 </label>
@@ -192,6 +206,7 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
                   id="new-panel-title"
                   type="text"
                   value={newTitle}
+                  aria-invalid={Boolean(formError)}
                   onChange={(e) => {
                     setNewTitle(e.target.value);
                     if (formError) setFormError('');
@@ -217,6 +232,25 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
                   <option value="table">table</option>
                 </select>
               </div>
+              <div className="space-y-1">
+                <label htmlFor="new-panel-unit" className="text-xs text-slate-400">
+                  Grafana Unit
+                </label>
+                <select
+                  id="new-panel-unit"
+                  value={newUnit}
+                  onChange={(e) => setNewUnit(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs font-mono bg-[#090e1a] border border-slate-700 rounded-md text-slate-100 cursor-pointer"
+                >
+                  <option value="percent">percent</option>
+                  <option value="s">s</option>
+                  <option value="ms">ms</option>
+                  <option value="short">short</option>
+                  <option value="Mbits">Mbits</option>
+                  <option value="bytes">bytes</option>
+                  <option value="reqps">reqps</option>
+                </select>
+              </div>
             </div>
             <div className="space-y-1">
               <label htmlFor="new-panel-promql" className="text-xs text-slate-400">
@@ -226,6 +260,7 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
                 id="new-panel-promql"
                 type="text"
                 value={newPromql}
+                aria-invalid={Boolean(formError)}
                 onChange={(e) => {
                   setNewPromql(e.target.value);
                   if (formError) setFormError('');
@@ -249,15 +284,37 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
           </form>
         </div>
 
-        {/* Live JSON Output */}
-        <div className="xl:col-span-6">
+        {/* Live JSON Output + Schema Validation */}
+        <div className="xl:col-span-6 space-y-4">
+          <div className="bg-[#0f172a] border border-slate-800 rounded-lg px-4 py-3 space-y-1.5">
+            {validation.valid ? (
+              <p className="flex items-center gap-2 text-xs text-emerald-400">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                Local schema check passed ({validation.panelCount} enabled panels, DS_PROMETHEUS refs verified).
+              </p>
+            ) : (
+              validation.errors.map((err) => (
+                <p key={err} className="flex items-center gap-2 text-xs text-red-400">
+                  <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {err}
+                </p>
+              ))
+            )}
+            {validation.warnings.map((w) => (
+              <p key={w} className="flex items-center gap-2 text-xs text-amber-400">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {w}
+              </p>
+            ))}
+          </div>
+
           <CodePanel
             title={`${config.title} (schemaVersion 39)`}
             languageLabel="Grafana JSON"
             code={generatedJson}
             filename={`${config.uid || 'observaai-dashboard'}.json`}
             mimeType="application/json;charset=utf-8"
-            maxHeightClass="max-h-[640px]"
+            maxHeightClass="max-h-[600px]"
           />
         </div>
       </div>

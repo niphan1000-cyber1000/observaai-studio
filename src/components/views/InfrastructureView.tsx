@@ -101,7 +101,7 @@ export function InfrastructureView({ snapshot }: InfrastructureViewProps) {
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={selectedHost.series} margin={{ top: 8, right: 16, left: -16, bottom: 0 }}>
+              <AreaChart data={selectedHost.series} margin={{ top: 8, right: 24, left: -16, bottom: 0 }}>
                 <CartesianGrid stroke="#1e293b" strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey="time"
@@ -189,14 +189,14 @@ export function InfrastructureView({ snapshot }: InfrastructureViewProps) {
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-800 text-slate-400">
-                <th className="px-5 py-3 font-medium">Hostname</th>
-                <th className="px-3 py-3 font-medium">Region</th>
-                <th className="px-3 py-3 font-medium">Status</th>
-                <th className="px-3 py-3 font-medium text-right">CPU</th>
-                <th className="px-3 py-3 font-medium text-right">Memory</th>
-                <th className="px-3 py-3 font-medium text-right">Disk</th>
-                <th className="px-3 py-3 font-medium text-right">Load (1m)</th>
-                <th className="px-5 py-3 font-medium text-right">Net In/Out</th>
+                <th scope="col" className="px-5 py-3 font-medium">Hostname</th>
+                <th scope="col" className="px-3 py-3 font-medium">Region</th>
+                <th scope="col" className="px-3 py-3 font-medium">Status</th>
+                <th scope="col" className="px-3 py-3 font-medium text-right">CPU</th>
+                <th scope="col" className="px-3 py-3 font-medium text-right">Memory</th>
+                <th scope="col" className="px-3 py-3 font-medium text-right">Disk</th>
+                <th scope="col" className="px-3 py-3 font-medium text-right">Load (1m)</th>
+                <th scope="col" className="px-5 py-3 font-medium text-right">Net In/Out</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">

@@ -66,11 +66,16 @@ export function TopBar({
           />
         </div>
 
-        <div className="hidden md:flex items-center bg-[#0f172a] border border-slate-800 rounded-md p-0.5">
+        <div
+          role="group"
+          aria-label="Time range"
+          className="hidden md:flex items-center bg-[#0f172a] border border-slate-800 rounded-md p-0.5"
+        >
           {(Object.keys(TIME_RANGE_META) as TimeRange[]).map((range) => (
             <button
               key={range}
               type="button"
+              aria-pressed={timeRange === range}
               onClick={() => onTimeRangeChange(range)}
               className={`px-2.5 py-1 text-xs font-mono rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 timeRange === range

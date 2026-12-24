@@ -1,6 +1,18 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, Plus, Send, XCircle } from 'lucide-react';
-import type { PromQLGenerationResult } from '../../types/observability';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  HelpCircle,
+  Info,
+  Plus,
+  Send,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import type {
+  PromQLAssistantResponse,
+  PromQLGenerationResult,
+} from '../../types/observability';
 import {
   SAMPLE_PROMPTS,
   generatePromQLFromPrompt,
@@ -11,18 +23,23 @@ import { CodePanel } from '../ui/CodePanel';
 interface PromQLAssistantViewProps {
   savedQueries: PromQLGenerationResult[];
   onSaveQuery: (item: PromQLGenerationResult) => void;
+  onDeleteSavedQuery: (id: string) => void;
 }
 
 export function PromQLAssistantView({
   savedQueries,
   onSaveQuery,
+  onDeleteSavedQuery,
 }: PromQLAssistantViewProps) {
   const [prompt, setPrompt] = useState('แสดง Server ที่ใช้ CPU เกิน 80%');
   const [promptError, setPromptError] = useState('');
-  const [current, setCurrent] = useState<PromQLGenerationResult>(() =>
+  const [response, setResponse] = useState<PromQLAssistantResponse>(() =>
     generatePromQLFromPrompt('แสดง Server ที่ใช้ CPU เกิน 80%', 'seed')
   );
-  const [sandboxQuery, setSandboxQuery] = useState(current.query);
+  const [sandboxQuery, setSandboxQuery] = useState(() =>
+    response.supported ? response.query : ''
+  );
+
   const validation = validatePromQL(sandboxQuery);
 
   const handleGenerate = (textToUse?: string) => {
@@ -33,8 +50,10 @@ export function PromQLAssistantView({
     }
     setPromptError('');
     const result = generatePromQLFromPrompt(target, `q${savedQueries.length + 1}`);
-    setCurrent(result);
-    setSandboxQuery(result.query);
+    setResponse(result);
+    if (result.supported) {
+      setSandboxQuery(result.query);
+    }
   };
 
   return (
@@ -44,7 +63,7 @@ export function PromQLAssistantView({
           AI PromQL Query Assistant
         </h2>
         <p className="text-sm text-slate-400">
-          Simulated AI Generator · Supports English &amp; Thai prompts with live client-side syntax checking
+          Simulated Client-Side Generator · Supports English &amp; Thai prompts · Basic local checks only (not a live Prometheus parser)
         </p>
       </div>
 
@@ -65,11 +84,13 @@ export function PromQLAssistantView({
               id="promql-prompt"
               type="text"
               value={prompt}
+              aria-invalid={Boolean(promptError)}
+              aria-describedby={promptError ? 'promql-prompt-error' : undefined}
               onChange={(e) => {
                 setPrompt(e.target.value);
                 if (promptError) setPromptError('');
               }}
-              placeholder="e.g. แสดง Server ที่ใช้ CPU เกิน 80% or HTTP 5xx error rate > 5%"
+              placeholder="e.g. แสดง Server ที่ใช้ CPU เกิน 80% or API p99 latency > 500ms"
               className="flex-1 h-10 px-3.5 text-sm bg-[#090e1a] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
             />
             <button
@@ -81,14 +102,14 @@ export function PromQLAssistantView({
             </button>
           </div>
           {promptError && (
-            <p role="alert" className="text-xs text-red-400">
+            <p id="promql-prompt-error" role="alert" className="text-xs text-red-400">
               {promptError}
             </p>
           )}
         </form>
 
         <div className="space-y-2">
-          <p className="text-xs text-slate-500">Try a sample prompt:</p>
+          <p className="text-xs text-slate-500">Try a supported sample prompt:</p>
           <div className="flex flex-wrap gap-2">
             {SAMPLE_PROMPTS.map((sample) => (
               <button
@@ -108,149 +129,219 @@ export function PromQLAssistantView({
         </div>
       </section>
 
-      {/* Output & Explanation */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        <div className="xl:col-span-7 space-y-4">
-          <CodePanel
-            title={current.title}
-            languageLabel="PromQL"
-            code={sandboxQuery}
-            filename={`${current.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.promql`}
-          />
-
-          <div className="bg-[#0f172a] border border-slate-800 rounded-lg p-5 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold text-slate-100">
-                Syntax Validator Sandbox
+      {/* Explicit Unsupported Prompt State */}
+      {!response.supported ? (
+        <section
+          role="status"
+          className="bg-[#0f172a] border border-amber-500/40 rounded-lg p-6 space-y-5"
+        >
+          <div className="flex items-start gap-3">
+            <HelpCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold text-slate-100">
+                Unsupported Prompt
               </h3>
-              <button
-                type="button"
-                onClick={() =>
-                  onSaveQuery({
-                    ...current,
-                    id: `${current.id}-${Date.now().toString(36)}`,
-                    query: sandboxQuery,
-                    validation,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                Save to Export Pack
-              </button>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Could not map <span className="font-mono text-amber-300">&ldquo;{response.prompt}&rdquo;</span> to a supported PromQL template. {response.reason}
+              </p>
             </div>
-            <label htmlFor="promql-sandbox" className="sr-only">
-              Edit PromQL query to validate syntax
-            </label>
-            <textarea
-              id="promql-sandbox"
-              rows={5}
-              value={sandboxQuery}
-              onChange={(e) => setSandboxQuery(e.target.value)}
-              className="w-full p-3 text-xs font-mono leading-relaxed bg-[#090e1a] border border-slate-700 rounded-md text-slate-100"
-            />
-            <div className="space-y-2">
-              {validation.diagnostics.map((diag, idx) => (
-                <div
-                  key={`${diag.level}-${idx}`}
-                  className={`flex items-start gap-2 text-xs ${
-                    diag.level === 'error'
-                      ? 'text-red-400'
-                      : diag.level === 'warning'
-                      ? 'text-amber-400'
-                      : 'text-emerald-400'
-                  }`}
+          </div>
+
+          <div className="space-y-2.5">
+            <p className="text-xs font-medium text-slate-400">
+              Supported Query Categories (click any example to try)
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {response.supportedCategories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    setPrompt(cat.example);
+                    setPromptError('');
+                    handleGenerate(cat.example);
+                  }}
+                  className="text-left p-3.5 rounded-md bg-[#090e1a] border border-slate-800 hover:border-orange-500/50 transition-colors cursor-pointer space-y-1"
                 >
-                  {diag.level === 'error' ? (
-                    <XCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  ) : diag.level === 'warning' ? (
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  )}
-                  <span>{diag.message}</span>
-                </div>
+                  <p className="text-xs font-semibold text-slate-100">{cat.label}</p>
+                  <p className="text-[11px] text-slate-400">{cat.description}</p>
+                  <p className="text-[11px] font-mono text-cyan-400 truncate pt-1">
+                    {cat.example}
+                  </p>
+                </button>
               ))}
             </div>
           </div>
-        </div>
+        </section>
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          <div className="xl:col-span-7 space-y-4">
+            <CodePanel
+              title={response.title}
+              languageLabel="PromQL"
+              code={sandboxQuery}
+              filename={`${response.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.promql`}
+            />
 
-        <aside className="xl:col-span-5 space-y-6">
-          <div className="bg-[#0f172a] border border-slate-800 rounded-lg p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-slate-100">Query Explanation</h3>
-            <p className="text-sm text-slate-300 leading-relaxed">{current.explanation}</p>
-
-            <dl className="divide-y divide-slate-800 text-xs pt-2">
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="text-slate-500">Category</dt>
-                <dd className="text-slate-200 font-medium">{current.category}</dd>
+            <div className="bg-[#0f172a] border border-slate-800 rounded-lg p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Basic Client-Side Check Sandbox
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Structural check only — verify authoritative grammar on Prometheus.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={!validation.valid}
+                  onClick={() =>
+                    onSaveQuery({
+                      ...response,
+                      id: `${response.id}-${Date.now().toString(36)}`,
+                      query: sandboxQuery,
+                      validation,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    validation.valid
+                      ? 'text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 cursor-pointer'
+                      : 'text-slate-500 bg-slate-800/60 cursor-not-allowed'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Save to Export Pack
+                </button>
               </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="text-slate-500">Recommended Unit</dt>
-                <dd className="font-mono text-cyan-400">{current.recommendedUnit}</dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="text-slate-500">Alert Guidance</dt>
-                <dd className="text-slate-300 text-right">{current.alertSuggestion}</dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="text-slate-500">Functions Detected</dt>
-                <dd className="font-mono text-slate-200 text-right">
-                  {validation.functionsUsed.length > 0
-                    ? validation.functionsUsed.join(', ')
-                    : 'None'}
-                </dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
-                <dt className="text-slate-500">Metrics Detected</dt>
-                <dd className="font-mono text-slate-200 text-right break-all">
-                  {validation.metricsDetected.length > 0
-                    ? validation.metricsDetected.join(', ')
-                    : 'None'}
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          <div className="bg-[#0f172a] border border-slate-800 rounded-lg p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-100">
-                Saved Query Pack ({savedQueries.length})
-              </h3>
-              <span className="text-xs text-slate-500 flex items-center gap-1">
-                <Info className="w-3.5 h-3.5" aria-hidden="true" />
-                Included in Export
-              </span>
-            </div>
-            {savedQueries.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                No queries saved yet. Click &ldquo;Save to Export Pack&rdquo; to bundle queries for Markdown export.
-              </p>
-            ) : (
-              <ul className="divide-y divide-slate-800">
-                {savedQueries.map((item) => (
-                  <li key={item.id} className="py-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-200 truncate">{item.title}</p>
-                      <p className="text-[11px] text-slate-500 truncate">{item.prompt}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCurrent(item);
-                        setSandboxQuery(item.query);
-                      }}
-                      className="text-xs text-orange-400 hover:text-orange-300 shrink-0 cursor-pointer"
-                    >
-                      Load
-                    </button>
-                  </li>
+              <label htmlFor="promql-sandbox" className="sr-only">
+                Edit PromQL query for basic client-side checks
+              </label>
+              <textarea
+                id="promql-sandbox"
+                rows={5}
+                value={sandboxQuery}
+                aria-invalid={!validation.valid}
+                onChange={(e) => setSandboxQuery(e.target.value)}
+                className="w-full p-3 text-xs font-mono leading-relaxed bg-[#090e1a] border border-slate-700 rounded-md text-slate-100"
+              />
+              <div className="space-y-2" role="status" aria-live="polite">
+                {validation.diagnostics.map((diag, idx) => (
+                  <div
+                    key={`${diag.level}-${idx}`}
+                    className={`flex items-start gap-2 text-xs ${
+                      diag.level === 'error'
+                        ? 'text-red-400'
+                        : diag.level === 'warning'
+                        ? 'text-amber-400'
+                        : 'text-cyan-400'
+                    }`}
+                  >
+                    {diag.level === 'error' ? (
+                      <XCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    ) : diag.level === 'warning' ? (
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    )}
+                    <span>{diag.message}</span>
+                  </div>
                 ))}
-              </ul>
-            )}
+              </div>
+            </div>
           </div>
-        </aside>
-      </div>
+
+          <aside className="xl:col-span-5 space-y-6">
+            <div className="bg-[#0f172a] border border-slate-800 rounded-lg p-5 space-y-4">
+              <h3 className="text-sm font-semibold text-slate-100">Query Explanation</h3>
+              <p className="text-sm text-slate-300 leading-relaxed">{response.explanation}</p>
+
+              <dl className="divide-y divide-slate-800 text-xs pt-2">
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500">Category</dt>
+                  <dd className="text-slate-200 font-medium">{response.category}</dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500">Validation Scope</dt>
+                  <dd className="font-mono text-amber-400">Basic client-side</dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500">Recommended Unit</dt>
+                  <dd className="font-mono text-cyan-400">{response.recommendedUnit}</dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500">Alert Guidance</dt>
+                  <dd className="text-slate-300 text-right">{response.alertSuggestion}</dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500">Functions Detected</dt>
+                  <dd className="font-mono text-slate-200 text-right">
+                    {validation.functionsUsed.length > 0
+                      ? validation.functionsUsed.join(', ')
+                      : 'None'}
+                  </dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500">Metrics Detected</dt>
+                  <dd className="font-mono text-slate-200 text-right break-all">
+                    {validation.metricsDetected.length > 0
+                      ? validation.metricsDetected.join(', ')
+                      : 'None'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="bg-[#0f172a] border border-slate-800 rounded-lg p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Saved Query Pack ({savedQueries.length})
+                </h3>
+                <span className="text-xs text-slate-500 flex items-center gap-1">
+                  <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                  Stored locally
+                </span>
+              </div>
+              {savedQueries.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No queries saved yet. Click &ldquo;Save to Export Pack&rdquo; to persist queries locally and include them in Markdown exports.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-800">
+                  {savedQueries.map((item) => (
+                    <li key={item.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-slate-200 truncate">{item.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{item.prompt}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResponse(item);
+                            setSandboxQuery(item.query);
+                          }}
+                          className="text-xs text-orange-400 hover:text-orange-300 cursor-pointer"
+                        >
+                          Load
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove saved query ${item.title}`}
+                          onClick={() => onDeleteSavedQuery(item.id)}
+                          className="p-1 text-slate-500 hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
     </div>
   );
 }

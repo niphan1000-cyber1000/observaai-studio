@@ -25,19 +25,24 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --legacy-peer-deps --no-audit --no-fund
-          fi
+        run: npm ci
 
-      - name: Type-check and build static bundle
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Validate generated exports
+        run: npm run validate:exports
+
+      - name: Build static bundle
         env:
           VITE_BASE_PATH: "./"
-        run: npm run lint && npm run build
+        run: npm run build
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

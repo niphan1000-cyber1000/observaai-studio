@@ -131,7 +131,7 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={overviewSeries} margin={{ top: 8, right: 16, left: -16, bottom: 0 }}>
+              <AreaChart data={overviewSeries} margin={{ top: 8, right: 24, left: -16, bottom: 0 }}>
                 <defs>
                   <linearGradient id="cpuGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#f97316" stopOpacity={0.28} />
@@ -269,7 +269,11 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
             </button>
           </div>
           <div className="divide-y divide-slate-800 flex-1">
-            {alerts.map((alert) => (
+            {alerts.length === 0 ? (
+              <p className="px-5 py-8 text-xs text-slate-400 text-center">
+                No active simulated alerts for this scenario.
+              </p>
+            ) : alerts.map((alert) => (
               <div key={alert.id} className="px-5 py-4 space-y-1.5 hover:bg-slate-800/30 transition-colors">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm font-medium text-slate-100 truncate">
@@ -301,12 +305,12 @@ export function OverviewView({ snapshot, onNavigate }: OverviewViewProps) {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400">
-                  <th className="px-5 py-3 font-medium">Service</th>
-                  <th className="px-3 py-3 font-medium">Status</th>
-                  <th className="px-3 py-3 font-medium text-right">Availability</th>
-                  <th className="px-3 py-3 font-medium text-right">RPS</th>
-                  <th className="px-3 py-3 font-medium text-right">Err %</th>
-                  <th className="px-5 py-3 font-medium text-right">p95</th>
+                  <th scope="col" className="px-5 py-3 font-medium">Service</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Status</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">Availability</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">RPS</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">Err %</th>
+                  <th scope="col" className="px-5 py-3 font-medium text-right">p95</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">

@@ -18,11 +18,16 @@ import { CodePanel } from '../ui/CodePanel';
 
 interface IncidentAnalysisViewProps {
   snapshot: SimulationSnapshot;
+  completedActions: Record<string, boolean>;
+  onToggleAction: (key: string) => void;
 }
 
-export function IncidentAnalysisView({ snapshot }: IncidentAnalysisViewProps) {
+export function IncidentAnalysisView({
+  snapshot,
+  completedActions,
+  onToggleAction,
+}: IncidentAnalysisViewProps) {
   const [selectedId, setSelectedId] = useState<string>(snapshot.incidents[0].id);
-  const [completedActions, setCompletedActions] = useState<Record<string, boolean>>({});
 
   const incident =
     snapshot.incidents.find((inc) => inc.id === selectedId) ?? snapshot.incidents[0];
@@ -33,7 +38,7 @@ export function IncidentAnalysisView({ snapshot }: IncidentAnalysisViewProps) {
   );
 
   const toggleAction = (key: string) => {
-    setCompletedActions((prev) => ({ ...prev, [key]: !prev[key] }));
+    onToggleAction(key);
   };
 
   return (
@@ -117,7 +122,7 @@ export function IncidentAnalysisView({ snapshot }: IncidentAnalysisViewProps) {
             </h3>
             <div className="h-56 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={snapshot.overviewSeries} margin={{ top: 8, right: 16, left: -16, bottom: 0 }}>
+                <AreaChart data={snapshot.overviewSeries} margin={{ top: 8, right: 24, left: -16, bottom: 0 }}>
                   <CartesianGrid stroke="#1e293b" strokeDasharray="3 3" vertical={false} />
                   <XAxis
                     dataKey="time"

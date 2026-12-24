@@ -675,7 +675,7 @@ export function generateSimulationSnapshot(
         startedAt: '13:54 UTC',
         duration: '36m',
         summary: 'checkout-service repeatedly terminated by OOMKiller after crossing 3.8 GiB RSS.',
-        promql: 'increase(kube_pod_container_status_restarts_total{namespace="payments"}[15m]) > 3',
+        promql: 'sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace="payments"}[15m])) > 3',
       },
       {
         id: 'al-mem-02',
@@ -852,8 +852,9 @@ export function generateSimulationSnapshot(
             ]
           : scenario === 'memory_leak'
           ? [
-              'sum by (pod) (container_memory_working_set_bytes{namespace="payments"}) / 1024 / 1024',
-              'increase(kube_pod_container_status_restarts_total{namespace="payments"}[30m])',
+              'sum by (pod) (container_memory_working_set_bytes{namespace="payments",container!=""}) / 1024 / 1024',
+              'sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace="payments"}[30m])) > 3',
+              'max by (namespace, pod, container) (kube_pod_container_status_waiting_reason{namespace="payments",reason="CrashLoopBackOff"}) == 1',
             ]
           : scenario === 'api_outage'
           ? [

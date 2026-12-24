@@ -1,22 +1,35 @@
+import YAML from 'yaml';
 import type {
   AlertRuleConfig,
   GrafanaDashboardConfig,
+  GrafanaValidationReport,
   Incident,
   PromQLGenerationResult,
   SimulationSnapshot,
+  YamlValidationReport,
 } from '../types/observability';
 
-export function escapeYamlString(value: string): string {
-  const clean = value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  if (clean.includes('\n')) {
-    return `|\n${clean
-      .split('\n')
-      .map((line) => `            ${line}`)
-      .join('\n')}`;
-  }
-  const escaped = clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  return `"${escaped}"`;
-}
+export const VALID_GRAFANA_UNITS = new Set([
+  'percent',
+  'percentunit',
+  's',
+  'ms',
+  'short',
+  'none',
+  'bytes',
+  'decbytes',
+  'Bps',
+  'Mbits',
+  'reqps',
+]);
+
+export const VALID_GRAFANA_PANEL_TYPES = new Set([
+  'timeseries',
+  'stat',
+  'gauge',
+  'table',
+  'barchart',
+]);
 
 export function buildGrafanaDashboardJson(config: GrafanaDashboardConfig): string {
   const enabledPanels = config.panels.filter((p) => p.enabled);
@@ -37,15 +50,26 @@ export function buildGrafanaDashboardJson(config: GrafanaDashboardConfig): strin
     cursorX += w;
     rowMaxH = Math.max(rowMaxH, h);
 
-    const thresholds = [
+    const thresholds: Array<{ color: string; value: number | null }> = [
       { color: 'green', value: null },
-      ...(panel.thresholdWarning !== undefined
-        ? [{ color: 'orange', value: panel.thresholdWarning }]
-        : []),
-      ...(panel.thresholdCritical !== undefined
-        ? [{ color: 'red', value: panel.thresholdCritical }]
-        : []),
     ];
+    if (
+      panel.thresholdWarning !== undefined &&
+      panel.thresholdCritical !== undefined &&
+      panel.thresholdWarning > panel.thresholdCritical
+    ) {
+      thresholds.push({ color: 'red', value: panel.thresholdCritical });
+      thresholds.push({ color: 'orange', value: panel.thresholdWarning });
+    } else {
+      if (panel.thresholdWarning !== undefined) {
+        thresholds.push({ color: 'orange', value: panel.thresholdWarning });
+      }
+      if (panel.thresholdCritical !== undefined) {
+        thresholds.push({ color: 'red', value: panel.thresholdCritical });
+      }
+    }
+
+    const normalizedUnit = panel.unit === 'Mbps' ? 'Mbits' : panel.unit;
 
     return {
       id: index + 1,
@@ -59,7 +83,7 @@ export function buildGrafanaDashboardJson(config: GrafanaDashboardConfig): strin
       },
       fieldConfig: {
         defaults: {
-          unit: panel.unit,
+          unit: normalizedUnit,
           thresholds: {
             mode: 'absolute',
             steps: thresholds,
@@ -72,6 +96,8 @@ export function buildGrafanaDashboardJson(config: GrafanaDashboardConfig): strin
           ? { legend: { displayMode: 'list', placement: 'bottom' }, tooltip: { mode: 'multi' } }
           : panel.type === 'stat'
           ? { reduceOptions: { calcs: ['lastNotNull'] }, colorMode: 'value', graphMode: 'area' }
+          : panel.type === 'gauge'
+          ? { reduceOptions: { calcs: ['lastNotNull'] }, showThresholdLabels: false, showThresholdMarkers: true }
           : {},
       targets: [
         {
@@ -99,6 +125,10 @@ export function buildGrafanaDashboardJson(config: GrafanaDashboardConfig): strin
         pluginName: 'Prometheus',
       },
     ],
+    __requires: [
+      { type: 'grafana', id: 'grafana', name: 'Grafana', version: '11.0.0' },
+      { type: 'datasource', id: 'prometheus', name: 'Prometheus', version: '1.0.0' },
+    ],
     annotations: {
       list: [
         {
@@ -124,10 +154,17 @@ export function buildGrafanaDashboardJson(config: GrafanaDashboardConfig): strin
       list: [
         {
           name: 'namespace',
+          label: 'Namespace',
           type: 'query',
           datasource: { type: 'prometheus', uid: '${DS_PROMETHEUS}' },
-          query: 'label_values(kube_pod_info, namespace)',
+          definition: 'label_values(kube_pod_info, namespace)',
+          query: {
+            query: 'label_values(kube_pod_info, namespace)',
+            refId: 'StandardVariableQuery',
+          },
+          refresh: 1,
           includeAll: true,
+          multi: false,
           current: { text: 'All', value: '$__all' },
         },
       ],
@@ -139,6 +176,135 @@ export function buildGrafanaDashboardJson(config: GrafanaDashboardConfig): strin
   };
 
   return JSON.stringify(dashboard, null, 2);
+}
+
+/**
+ * Validates Grafana schemaVersion 39 export structure, datasource references,
+ * grid bounds, threshold ordering, units, and template variables.
+ * Note: This is a local schema check — not a live Grafana API import test.
+ */
+export function validateGrafanaDashboardJson(jsonText: string): GrafanaValidationReport {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  let parsed: Record<string, unknown>;
+
+  try {
+    parsed = JSON.parse(jsonText) as Record<string, unknown>;
+  } catch (err) {
+    return {
+      valid: false,
+      errors: [`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`],
+      warnings: [],
+      panelCount: 0,
+    };
+  }
+
+  if (parsed.schemaVersion !== 39) {
+    errors.push(`Expected schemaVersion 39, received ${String(parsed.schemaVersion)}.`);
+  }
+  if (typeof parsed.title !== 'string' || !parsed.title.trim()) {
+    errors.push('Dashboard title must be a non-empty string.');
+  }
+  if (typeof parsed.uid !== 'string' || !parsed.uid.trim()) {
+    errors.push('Dashboard uid must be a non-empty string.');
+  }
+
+  const inputs = Array.isArray(parsed.__inputs) ? (parsed.__inputs as Array<Record<string, unknown>>) : [];
+  const declaredDs = new Set(inputs.map((i) => `\${${String(i.name)}}`));
+  if (!declaredDs.has('${DS_PROMETHEUS}')) {
+    errors.push('Missing __inputs entry for DS_PROMETHEUS.');
+  }
+
+  const timeObj = parsed.time as Record<string, unknown> | undefined;
+  if (!timeObj || typeof timeObj.from !== 'string' || typeof timeObj.to !== 'string') {
+    errors.push('Dashboard time range must specify string from/to fields.');
+  }
+
+  const templating = parsed.templating as { list?: Array<Record<string, unknown>> } | undefined;
+  const vars = Array.isArray(templating?.list) ? templating!.list : [];
+  for (const v of vars) {
+    const ds = v.datasource as Record<string, unknown> | undefined;
+    if (!ds || !declaredDs.has(String(ds.uid))) {
+      errors.push(`Template variable "${String(v.name)}" references an undeclared datasource.`);
+    }
+    if (v.type === 'query' && !v.query) {
+      errors.push(`Query variable "${String(v.name)}" is missing query definition.`);
+    }
+  }
+
+  const panels = Array.isArray(parsed.panels) ? (parsed.panels as Array<Record<string, unknown>>) : [];
+  if (panels.length === 0) {
+    warnings.push('Dashboard has 0 enabled panels.');
+  }
+
+  const seenIds = new Set<number>();
+  for (const panel of panels) {
+    const pid = panel.id;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+      errors.push(`Panel "${String(panel.title)}" has invalid id "${String(pid)}".`);
+    } else if (seenIds.has(pid)) {
+      errors.push(`Duplicate panel id ${pid}.`);
+    } else {
+      seenIds.add(pid);
+    }
+
+    if (!VALID_GRAFANA_PANEL_TYPES.has(String(panel.type))) {
+      errors.push(`Panel "${String(panel.title)}" uses unsupported type "${String(panel.type)}".`);
+    }
+    if (typeof panel.title !== 'string' || !panel.title.trim()) {
+      errors.push(`Panel id ${String(pid)} is missing a title.`);
+    }
+
+    const ds = panel.datasource as Record<string, unknown> | undefined;
+    if (!ds || ds.type !== 'prometheus' || !declaredDs.has(String(ds.uid))) {
+      errors.push(`Panel "${String(panel.title)}" references an invalid or undeclared datasource.`);
+    }
+
+    const gp = panel.gridPos as Record<string, number> | undefined;
+    if (!gp || gp.x < 0 || gp.y < 0 || gp.w <= 0 || gp.h <= 0 || gp.x + gp.w > 24) {
+      errors.push(`Panel "${String(panel.title)}" has invalid gridPos bounds.`);
+    }
+
+    const fc = panel.fieldConfig as { defaults?: { unit?: string; thresholds?: { steps?: Array<{ value: number | null }> } } } | undefined;
+    const unit = fc?.defaults?.unit;
+    if (unit && !VALID_GRAFANA_UNITS.has(unit)) {
+      warnings.push(`Panel "${String(panel.title)}" uses non-standard Grafana unit "${unit}".`);
+    }
+    const steps = fc?.defaults?.thresholds?.steps;
+    if (Array.isArray(steps) && steps.length > 0) {
+      if (steps[0].value !== null) {
+        errors.push(`Panel "${String(panel.title)}" threshold base step must have value: null.`);
+      }
+      for (let i = 2; i < steps.length; i++) {
+        const prev = steps[i - 1].value;
+        const curr = steps[i].value;
+        if (prev !== null && curr !== null && curr < prev) {
+          errors.push(`Panel "${String(panel.title)}" threshold steps are not sorted ascending.`);
+        }
+      }
+    }
+
+    const targets = Array.isArray(panel.targets) ? (panel.targets as Array<Record<string, unknown>>) : [];
+    if (targets.length === 0) {
+      errors.push(`Panel "${String(panel.title)}" has no query targets.`);
+    }
+    for (const target of targets) {
+      if (typeof target.expr !== 'string' || !target.expr.trim()) {
+        errors.push(`Panel "${String(panel.title)}" target "${String(target.refId)}" has an empty PromQL expression.`);
+      }
+      const tds = target.datasource as Record<string, unknown> | undefined;
+      if (!tds || !declaredDs.has(String(tds.uid))) {
+        errors.push(`Panel "${String(panel.title)}" target "${String(target.refId)}" references an undeclared datasource.`);
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    panelCount: panels.length,
+  };
 }
 
 export function validateAlertRule(rule: AlertRuleConfig): string[] {
@@ -160,51 +326,113 @@ export function validateAlertRule(rule: AlertRuleConfig): string[] {
   return errors;
 }
 
+/**
+ * Serializes Prometheus alert rules using the `yaml` library so quotes, colons,
+ * braces, Unicode text, and multiline annotations are preserved safely.
+ */
 export function buildPrometheusAlertYaml(
   rules: AlertRuleConfig[],
   groupName = 'observaai_generated_rules',
   interval = '30s'
 ): string {
-  const lines: string[] = [
+  const doc = {
+    groups: [
+      {
+        name: groupName.trim() || 'observaai_generated_rules',
+        interval,
+        rules: rules.map((rule) => {
+          const annotations: Record<string, string> = {
+            summary: rule.summary.replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+          };
+          if (rule.description.trim()) {
+            annotations.description = rule.description.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+          }
+          if (rule.runbookUrl.trim()) {
+            annotations.runbook_url = rule.runbookUrl.trim();
+          }
+
+          return {
+            alert: rule.alert.trim(),
+            expr: rule.expr.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim(),
+            for: rule.forDuration.trim(),
+            labels: {
+              severity: rule.severity,
+              team: rule.team.trim() || 'sre',
+            },
+            annotations,
+          };
+        }),
+      },
+    ],
+  };
+
+  const body = YAML.stringify(doc, {
+    lineWidth: 0,
+    blockQuote: 'literal',
+    defaultKeyType: 'PLAIN',
+    indent: 2,
+  });
+
+  return [
     '# Generated by ObservaAI Studio (Client-side Demo Mode)',
-    '# Validate with: promtool check rules alerts.yml',
-    'groups:',
-    `  - name: ${groupName}`,
-    `    interval: ${interval}`,
-    '    rules:',
-  ];
+    '# Validate with: promtool check rules prometheus-alerts.yml',
+    body.trimEnd(),
+    '',
+  ].join('\n');
+}
 
-  if (rules.length === 0) {
-    lines.push('      []');
-    return lines.join('\n');
+export function validatePrometheusAlertYaml(yamlText: string): YamlValidationReport {
+  const errors: string[] = [];
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(yamlText);
+  } catch (err) {
+    return {
+      valid: false,
+      errors: [`YAML parse error: ${err instanceof Error ? err.message : String(err)}`],
+      groupCount: 0,
+      ruleCount: 0,
+    };
   }
 
-  for (const rule of rules) {
-    lines.push(`      - alert: ${rule.alert.trim()}`);
-    if (rule.expr.includes('\n')) {
-      lines.push('        expr: |');
-      for (const exprLine of rule.expr.trim().split('\n')) {
-        lines.push(`          ${exprLine}`);
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as { groups?: unknown }).groups)) {
+    return {
+      valid: false,
+      errors: ['YAML root must contain a "groups" array.'],
+      groupCount: 0,
+      ruleCount: 0,
+    };
+  }
+
+  const groups = (parsed as { groups: Array<Record<string, unknown>> }).groups;
+  let ruleCount = 0;
+
+  for (const group of groups) {
+    if (typeof group.name !== 'string' || !group.name.trim()) {
+      errors.push('Every group must define a non-empty name.');
+    }
+    const rules = Array.isArray(group.rules) ? (group.rules as Array<Record<string, unknown>>) : null;
+    if (!rules) {
+      errors.push(`Group "${String(group.name)}" must contain a "rules" array.`);
+      continue;
+    }
+    ruleCount += rules.length;
+    for (const rule of rules) {
+      if (typeof rule.alert !== 'string' || !rule.alert.trim()) {
+        errors.push('Alert rule is missing "alert" name.');
       }
-    } else {
-      lines.push(`        expr: ${rule.expr.trim()}`);
+      if (typeof rule.expr !== 'string' || !rule.expr.trim()) {
+        errors.push(`Alert rule "${String(rule.alert)}" is missing "expr".`);
+      }
     }
-    lines.push(`        for: ${rule.forDuration.trim()}`);
-    lines.push('        labels:');
-    lines.push(`          severity: ${rule.severity}`);
-    lines.push(`          team: ${escapeYamlString(rule.team || 'sre')}`);
-    lines.push('        annotations:');
-    lines.push(`          summary: ${escapeYamlString(rule.summary)}`);
-    if (rule.description.trim()) {
-      lines.push(`          description: ${escapeYamlString(rule.description)}`);
-    }
-    if (rule.runbookUrl.trim()) {
-      lines.push(`          runbook_url: ${escapeYamlString(rule.runbookUrl)}`);
-    }
-    lines.push('');
   }
 
-  return lines.join('\n').trimEnd() + '\n';
+  return {
+    valid: errors.length === 0,
+    errors,
+    groupCount: groups.length,
+    ruleCount,
+  };
 }
 
 export function buildIncidentMarkdownReport(
@@ -330,7 +558,7 @@ export function generateAssistantReply(
           ? `Attention needed on: ${unhealthyPods.map((p) => `${p.namespace}/${p.name} [${p.phase}]`).join(', ')}.`
           : 'All monitored pods are Running and passing readiness checks.'
       }`,
-      promql: 'sum by (namespace, phase) (kube_pod_status_phase)',
+      promql: 'sum by (namespace, phase) (kube_pod_status_phase{phase=~"Running|Pending|Failed|Unknown"} == 1)',
       references: snapshot.nodes.map((n) => n.name),
     };
   }

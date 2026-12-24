@@ -1,4 +1,5 @@
-import { Lock, Server, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import { Lock, RotateCcw, Server, ShieldCheck } from 'lucide-react';
 import { CodePanel } from '../ui/CodePanel';
 
 const ARCHITECTURE_DIAGRAM = `GitHub Pages (Static Frontend)
@@ -14,7 +15,21 @@ Secure Backend Proxy (Separate Deployment)
 ├── Grafana Provisioning API Proxy
 └── RBAC & Audit Logging`;
 
-export function SettingsView() {
+interface SettingsViewProps {
+  savedQueriesCount: number;
+  alertRulesCount: number;
+  panelCount: number;
+  onResetDemoData: () => void;
+}
+
+export function SettingsView({
+  savedQueriesCount,
+  alertRulesCount,
+  panelCount,
+  onResetDemoData,
+}: SettingsViewProps) {
+  const [confirmingReset, setConfirmingReset] = useState(false);
+
   return (
     <div className="space-y-8">
       <div className="border-b border-slate-800 pb-5 space-y-1">
@@ -56,10 +71,55 @@ export function SettingsView() {
           </div>
           <p className="text-xs font-medium text-emerald-400">Enforced</p>
           <p className="text-xs text-slate-400 leading-relaxed">
-            No Gemini API keys, Grafana service tokens, or Prometheus passwords are accepted in the browser UI or bundled into static assets.
+            No Gemini API keys, Grafana service tokens, or Prometheus passwords are accepted in the browser UI, stored in localStorage, or bundled into static assets.
           </p>
         </section>
       </div>
+
+      {/* Local Storage Persistence & Reset */}
+      <section className="bg-[#0f172a] border border-slate-800 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Local Browser Storage (Non-Secret Demo Data)
+          </h3>
+          <p className="text-xs text-slate-400">
+            Persists scenario selection, {savedQueriesCount} saved PromQL {savedQueriesCount === 1 ? 'query' : 'queries'}, {panelCount} dashboard panels, and {alertRulesCount} alert rules in <code className="font-mono text-slate-300">localStorage</code>.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {!confirmingReset ? (
+            <button
+              type="button"
+              onClick={() => setConfirmingReset(true)}
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-medium text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              Reset Demo Data
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onResetDemoData();
+                  setConfirmingReset(false);
+                }}
+                className="h-9 px-3.5 text-xs font-medium text-white bg-red-600 hover:bg-red-500 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Confirm Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingReset(false)}
+                className="h-9 px-3 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Cancel
+              </button>
+            </>
+          )}
+        </div>
+      </section>
 
       <section className="space-y-4">
         <CodePanel
@@ -79,7 +139,7 @@ export function SettingsView() {
             Navigation uses URL hash state (<code className="font-mono text-cyan-300">#overview</code>, <code className="font-mono text-cyan-300">#promql</code>, etc.) so direct links never trigger 404 responses on GitHub Pages.
           </li>
           <li>
-            A GitHub Actions workflow is included at <code className="font-mono text-cyan-300">.github/workflows/deploy-pages.yml</code> to type-check, build, and publish <code className="font-mono text-cyan-300">dist/</code> automatically on push to <code className="font-mono text-cyan-300">main</code>.
+            GitHub Actions (<code className="font-mono text-cyan-300">.github/workflows/deploy-pages.yml</code>) runs <code className="font-mono text-cyan-300">npm ci</code>, type-check, unit tests, export validation, and build before publishing <code className="font-mono text-cyan-300">dist/</code>.
           </li>
           <li>
             To enable live Gemini analysis and real Prometheus/Grafana queries later, deploy a separate authenticated backend service and route browser requests to it over HTTPS.

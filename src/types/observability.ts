@@ -137,13 +137,21 @@ export interface PromQLDiagnostic {
 }
 
 export interface PromQLValidation {
+  /**
+   * True only when basic client-side checks (delimiters, quotes, duration tokens,
+   * label matcher structure, operator placement) find zero errors.
+   * This is NOT an authoritative Prometheus parser result.
+   */
   valid: boolean;
+  validationScope: 'basic_client_side';
+  authoritative: false;
   diagnostics: PromQLDiagnostic[];
   metricsDetected: string[];
   functionsUsed: string[];
 }
 
 export interface PromQLGenerationResult {
+  supported: true;
   id: string;
   prompt: string;
   title: string;
@@ -155,6 +163,23 @@ export interface PromQLGenerationResult {
   validation: PromQLValidation;
   createdAt: string;
 }
+
+export interface SupportedQueryCategory {
+  id: string;
+  label: string;
+  description: string;
+  example: string;
+}
+
+export interface PromQLUnsupportedResult {
+  supported: false;
+  prompt: string;
+  reason: string;
+  supportedCategories: SupportedQueryCategory[];
+  suggestedPrompts: string[];
+}
+
+export type PromQLAssistantResponse = PromQLGenerationResult | PromQLUnsupportedResult;
 
 export type GrafanaPanelType = 'timeseries' | 'stat' | 'gauge' | 'table' | 'barchart';
 
@@ -184,6 +209,20 @@ export interface GrafanaDashboardConfig {
   panels: GrafanaPanelConfig[];
 }
 
+export interface GrafanaValidationReport {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  panelCount: number;
+}
+
+export interface YamlValidationReport {
+  valid: boolean;
+  errors: string[];
+  groupCount: number;
+  ruleCount: number;
+}
+
 export interface AlertRuleConfig {
   id: string;
   alert: string;
@@ -203,6 +242,16 @@ export interface ChatMessage {
   promql?: string;
   timestamp: string;
   references?: string[];
+}
+
+export interface PersistedDemoState {
+  version: 1;
+  scenario: SimulationScenario;
+  timeRange: TimeRange;
+  savedQueries: PromQLGenerationResult[];
+  dashboardConfig: GrafanaDashboardConfig;
+  alertRules: AlertRuleConfig[];
+  completedIncidentActions: Record<string, boolean>;
 }
 
 export interface SimulationSnapshot {

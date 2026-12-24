@@ -1,4 +1,8 @@
-import type { AlertRuleConfig, GrafanaPanelConfig } from '../types/observability';
+import type {
+  AlertRuleConfig,
+  GrafanaDashboardConfig,
+  GrafanaPanelConfig,
+} from '../types/observability';
 
 export const DEFAULT_GRAFANA_PANELS: GrafanaPanelConfig[] = [
   {
@@ -61,7 +65,7 @@ export const DEFAULT_GRAFANA_PANELS: GrafanaPanelConfig[] = [
     id: 'panel-pods',
     title: 'Kubernetes Pods by Phase',
     type: 'barchart',
-    promql: 'sum by (phase) (kube_pod_status_phase{namespace=~"$namespace"})',
+    promql: 'sum by (phase) (kube_pod_status_phase{namespace=~"$namespace"} == 1)',
     legendFormat: '{{phase}}',
     unit: 'short',
     gridW: 12,
@@ -75,13 +79,25 @@ export const DEFAULT_GRAFANA_PANELS: GrafanaPanelConfig[] = [
     type: 'timeseries',
     promql: 'sum by (instance) (rate(node_network_receive_bytes_total{device!="lo"}[5m]) * 8) / 1e6',
     legendFormat: 'rx {{instance}}',
-    unit: 'Mbps',
+    unit: 'Mbits',
     gridW: 12,
     gridH: 7,
     description: 'Aggregate inbound network throughput across non-loopback interfaces.',
     enabled: false,
   },
 ];
+
+export const DEFAULT_DASHBOARD_CONFIG: GrafanaDashboardConfig = {
+  title: 'ObservaAI Production Overview',
+  uid: 'observaai-prod-overview',
+  description:
+    'Generated client-side by ObservaAI Studio. Import with your Prometheus datasource.',
+  datasourceName: 'Prometheus',
+  refreshInterval: '30s',
+  timeFrom: 'now-1h',
+  tags: ['observaai', 'prometheus', 'kubernetes'],
+  panels: DEFAULT_GRAFANA_PANELS,
+};
 
 export const DEFAULT_ALERT_RULES: AlertRuleConfig[] = [
   {
@@ -107,14 +123,25 @@ export const DEFAULT_ALERT_RULES: AlertRuleConfig[] = [
     runbookUrl: 'https://runbooks.example.internal/infra/memory-pressure',
   },
   {
-    id: 'rule-pod',
-    alert: 'KubePodCrashLooping',
-    expr: 'increase(kube_pod_container_status_restarts_total[15m]) > 3',
+    id: 'rule-pod-restart',
+    alert: 'KubePodRestartSpike',
+    expr: 'sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[15m])) > 3',
     forDuration: '5m',
     severity: 'critical',
     team: 'platform-sre',
-    summary: 'Pod {{ $labels.namespace }}/{{ $labels.pod }} restarted > 3 times in 15m',
+    summary: 'Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} restarted > 3 times in 15m',
     description: 'Inspect container logs and termination reason (e.g. OOMKilled or readiness probe failure).',
+    runbookUrl: 'https://runbooks.example.internal/k8s/restarts',
+  },
+  {
+    id: 'rule-pod-crashloop',
+    alert: 'KubePodCrashLooping',
+    expr: 'max by (namespace, pod, container) (kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}) == 1',
+    forDuration: '5m',
+    severity: 'critical',
+    team: 'platform-sre',
+    summary: 'Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} is in CrashLoopBackOff',
+    description: 'Container is repeatedly crashing and backing off. Check pod events and previous container logs.',
     runbookUrl: 'https://runbooks.example.internal/k8s/crashloop',
   },
   {
@@ -131,6 +158,16 @@ export const DEFAULT_ALERT_RULES: AlertRuleConfig[] = [
 ];
 
 export const ALERT_PRESETS: Omit<AlertRuleConfig, 'id'>[] = [
+  {
+    alert: 'KubePodNotReady',
+    expr: 'max by (namespace, pod) (kube_pod_status_ready{condition="true"}) == 0',
+    forDuration: '5m',
+    severity: 'warning',
+    team: 'platform-sre',
+    summary: 'Pod {{ $labels.namespace }}/{{ $labels.pod }} has been unready for > 5m',
+    description: 'Readiness probe is failing; traffic is not routed to this pod.',
+    runbookUrl: 'https://runbooks.example.internal/k8s/not-ready',
+  },
   {
     alert: 'DiskWillFillIn24Hours',
     expr: 'predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}[6h], 24*3600) < 0',

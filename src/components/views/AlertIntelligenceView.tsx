@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react';
 import type { AlertRuleConfig, SeverityLevel } from '../../types/observability';
 import { ALERT_PRESETS } from '../../utils/defaults';
-import { buildPrometheusAlertYaml, validateAlertRule } from '../../utils/generators';
+import {
+  buildPrometheusAlertYaml,
+  validateAlertRule,
+  validatePrometheusAlertYaml,
+} from '../../utils/generators';
 import { CodePanel } from '../ui/CodePanel';
 import { SeverityText } from '../ui/StatusText';
 
@@ -29,6 +33,8 @@ export function AlertIntelligenceView({
     () => buildPrometheusAlertYaml(rules, groupName.trim() || 'observaai_generated_rules'),
     [rules, groupName]
   );
+
+  const yamlCheck = useMemo(() => validatePrometheusAlertYaml(yamlOutput), [yamlOutput]);
 
   const handleAddRule = (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,14 +79,14 @@ export function AlertIntelligenceView({
           Prometheus Alert Rule Intelligence
         </h2>
         <p className="text-sm text-slate-400">
-          Generate and validate Prometheus alerting YAML rules ready for Alertmanager &amp; promtool
+          YAML-serialized alerting rules with multiline preservation · Verify final file with <code className="font-mono text-slate-300">promtool check rules</code>
         </p>
       </div>
 
       {/* Presets */}
       <section className="space-y-2.5">
         <p className="text-xs font-medium text-slate-400">Quick SRE Rule Templates</p>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           {ALERT_PRESETS.map((preset) => {
             const added = rules.some((r) => r.alert === preset.alert);
             return (
@@ -130,6 +136,7 @@ export function AlertIntelligenceView({
                   id="alert-name"
                   type="text"
                   value={alertName}
+                  aria-invalid={errors.some((e) => e.toLowerCase().includes('name'))}
                   onChange={(e) => setAlertName(e.target.value)}
                   placeholder="e.g. HighDiskIOWait"
                   className="w-full h-9 px-3 text-xs font-mono bg-[#090e1a] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
@@ -143,6 +150,7 @@ export function AlertIntelligenceView({
                   id="alert-for"
                   type="text"
                   value={forDuration}
+                  aria-invalid={errors.some((e) => e.toLowerCase().includes('duration'))}
                   onChange={(e) => setForDuration(e.target.value)}
                   placeholder="5m"
                   className="w-full h-9 px-3 text-xs font-mono bg-[#090e1a] border border-slate-700 rounded-md text-slate-100"
@@ -185,6 +193,7 @@ export function AlertIntelligenceView({
                 id="alert-expr"
                 type="text"
                 value={expr}
+                aria-invalid={errors.some((e) => e.toLowerCase().includes('expression'))}
                 onChange={(e) => setExpr(e.target.value)}
                 placeholder='avg by (instance) (rate(node_cpu_seconds_total{mode="iowait"}[5m])) > 0.2'
                 className="w-full h-9 px-3 text-xs font-mono bg-[#090e1a] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
@@ -199,6 +208,7 @@ export function AlertIntelligenceView({
                 id="alert-summary"
                 type="text"
                 value={summary}
+                aria-invalid={errors.some((e) => e.toLowerCase().includes('summary'))}
                 onChange={(e) => setSummary(e.target.value)}
                 placeholder="Elevated disk I/O wait detected on {{ $labels.instance }}"
                 className="w-full h-9 px-3 text-xs bg-[#090e1a] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
@@ -207,15 +217,15 @@ export function AlertIntelligenceView({
 
             <div className="space-y-1">
               <label htmlFor="alert-desc" className="text-xs text-slate-400">
-                Description (Optional)
+                Description (Optional, multiline supported)
               </label>
-              <input
+              <textarea
                 id="alert-desc"
-                type="text"
+                rows={2}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Check storage saturation and noisy queries."
-                className="w-full h-9 px-3 text-xs bg-[#090e1a] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
+                className="w-full px-3 py-2 text-xs bg-[#090e1a] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
               />
             </div>
 
@@ -252,39 +262,58 @@ export function AlertIntelligenceView({
                 />
               </label>
             </div>
-            <ul className="divide-y divide-slate-800">
-              {rules.map((rule) => (
-                <li key={rule.id} className="px-5 py-3 flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <span className="text-sm font-medium text-slate-100">{rule.alert}</span>
-                      <SeverityText severity={rule.severity} />
-                      <span className="text-xs font-mono text-slate-500">for {rule.forDuration}</span>
+            {rules.length === 0 ? (
+              <div className="px-5 py-8 text-center text-xs text-slate-400">
+                No alert rules configured. Add a template above or create a custom rule.
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-800">
+                {rules.map((rule) => (
+                  <li key={rule.id} className="px-5 py-3 flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <span className="text-sm font-medium text-slate-100">{rule.alert}</span>
+                        <SeverityText severity={rule.severity} />
+                        <span className="text-xs font-mono text-slate-500">for {rule.forDuration}</span>
+                      </div>
+                      <p className="text-xs text-slate-400">{rule.summary}</p>
                     </div>
-                    <p className="text-xs text-slate-400">{rule.summary}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeRule(rule.id)}
-                    aria-label={`Delete alert rule ${rule.alert}`}
-                    className="p-1.5 text-slate-500 hover:text-red-400 shrink-0 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+                    <button
+                      type="button"
+                      onClick={() => removeRule(rule.id)}
+                      aria-label={`Delete alert rule ${rule.alert}`}
+                      className="p-1.5 text-slate-500 hover:text-red-400 shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         </div>
 
-        <div className="xl:col-span-6">
+        <div className="xl:col-span-6 space-y-4">
+          <div className="bg-[#0f172a] border border-slate-800 rounded-lg px-4 py-3">
+            {yamlCheck.valid ? (
+              <p className="flex items-center gap-2 text-xs text-emerald-400">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                YAML round-trip parse passed ({yamlCheck.ruleCount} rules). Run promtool check rules before production use.
+              </p>
+            ) : (
+              <p className="flex items-center gap-2 text-xs text-red-400">
+                <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {yamlCheck.errors[0]}
+              </p>
+            )}
+          </div>
           <CodePanel
             title="alerts.yml"
             languageLabel="Prometheus YAML"
             code={yamlOutput}
             filename="prometheus-alerts.yml"
             mimeType="text/yaml;charset=utf-8"
-            maxHeightClass="max-h-[680px]"
+            maxHeightClass="max-h-[640px]"
           />
         </div>
       </div>

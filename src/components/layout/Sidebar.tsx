@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   Activity,
   BellRing,
@@ -54,6 +55,17 @@ export function Sidebar({
     'AI Copilot',
     'Workspace',
   ];
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen, onCloseMobile]);
 
   const handleNavClick = (id: NavSection) => {
     onSelect(id);
@@ -113,7 +125,10 @@ export function Sidebar({
                         <span className="truncate">{item.label}</span>
                       </span>
                       {item.id === 'alerts' && alertCount > 0 && (
-                        <span className="text-xs font-mono tabular text-amber-400 shrink-0">
+                        <span
+                          aria-label={`${alertCount} active simulated alerts`}
+                          className="text-xs font-mono tabular text-amber-400 shrink-0"
+                        >
                           {alertCount}
                         </span>
                       )}
@@ -129,7 +144,7 @@ export function Sidebar({
       <div className="px-5 py-4 border-t border-slate-800 text-xs text-slate-400 space-y-1 shrink-0">
         <p className="font-medium text-slate-300">Demo Mode Active</p>
         <p className="text-slate-500 leading-relaxed">
-          Simulated Prometheus &amp; Grafana data. No backend connected.
+          Simulated Prometheus &amp; Grafana data. Saved locally in browser only.
         </p>
       </div>
     </div>
@@ -142,7 +157,12 @@ export function Sidebar({
       </aside>
 
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+          className="fixed inset-0 z-50 lg:hidden flex"
+        >
           <button
             type="button"
             aria-label="Dismiss navigation backdrop"

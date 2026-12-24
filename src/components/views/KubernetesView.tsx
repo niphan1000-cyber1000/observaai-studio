@@ -143,12 +143,12 @@ export function KubernetesView({ snapshot }: KubernetesViewProps) {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400">
-                  <th className="px-5 py-3 font-medium">Node</th>
-                  <th className="px-3 py-3 font-medium">Zone</th>
-                  <th className="px-3 py-3 font-medium">Condition</th>
-                  <th className="px-3 py-3 font-medium text-right">CPU Alloc</th>
-                  <th className="px-3 py-3 font-medium text-right">Mem Alloc</th>
-                  <th className="px-5 py-3 font-medium text-right">Pods</th>
+                  <th scope="col" className="px-5 py-3 font-medium">Node</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Zone</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Condition</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">CPU Alloc</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">Mem Alloc</th>
+                  <th scope="col" className="px-5 py-3 font-medium text-right">Pods</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -225,11 +225,12 @@ export function KubernetesView({ snapshot }: KubernetesViewProps) {
               ))}
             </select>
 
-            <div className="flex items-center bg-[#090e1a] border border-slate-800 rounded-md p-0.5">
+            <div role="group" aria-label="Filter pods by status" className="flex items-center bg-[#090e1a] border border-slate-800 rounded-md p-0.5">
               {(['all', 'Running', 'CrashLoopBackOff', 'Pending'] as const).map((phase) => (
                 <button
                   key={phase}
                   type="button"
+                  aria-pressed={phaseFilter === phase}
                   onClick={() => setPhaseFilter(phase)}
                   className={`px-2.5 py-1 text-xs rounded-sm transition-colors whitespace-nowrap cursor-pointer ${
                     phaseFilter === phase
@@ -264,14 +265,14 @@ export function KubernetesView({ snapshot }: KubernetesViewProps) {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400">
-                  <th className="px-5 py-3 font-medium">Pod Name</th>
-                  <th className="px-3 py-3 font-medium">Namespace</th>
-                  <th className="px-3 py-3 font-medium">Status</th>
-                  <th className="px-3 py-3 font-medium text-right">Ready</th>
-                  <th className="px-3 py-3 font-medium text-right">Restarts</th>
-                  <th className="px-3 py-3 font-medium text-right">CPU</th>
-                  <th className="px-3 py-3 font-medium text-right">Memory</th>
-                  <th className="px-5 py-3 font-medium text-right">Age</th>
+                  <th scope="col" className="px-5 py-3 font-medium">Pod Name</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Namespace</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Status</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">Ready</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">Restarts</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">CPU</th>
+                  <th scope="col" className="px-3 py-3 font-medium text-right">Memory</th>
+                  <th scope="col" className="px-5 py-3 font-medium text-right">Age</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
