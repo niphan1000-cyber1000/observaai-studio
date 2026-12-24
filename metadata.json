@@ -1,0 +1,6 @@
+{
+  "name": "ObservaAI Studio",
+  "description": "Enterprise-grade AI-powered Infrastructure Observability Platform for Prometheus and Grafana workflows with simulated metrics, PromQL generation, dashboard JSON builder, alert rules, and incident analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
