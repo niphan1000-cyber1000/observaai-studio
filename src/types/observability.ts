@@ -150,6 +150,26 @@ export interface PromQLValidation {
   functionsUsed: string[];
 }
 
+export type ComparisonOperator = '>' | '>=' | '<' | '<=' | '==';
+
+export type ThresholdUnit =
+  | 'percent'
+  | 'bytes'
+  | 'seconds'
+  | 'mbps'
+  | 'count'
+  | 'none';
+
+export interface ParsedThreshold {
+  status: 'parsed' | 'missing' | 'invalid';
+  value?: number;
+  displayValue?: string;
+  unit?: ThresholdUnit;
+  rawUnit?: string;
+  operator?: ComparisonOperator;
+  reason?: string;
+}
+
 export type PromQLIntent =
   | 'visualization'
   | 'alert_threshold'
@@ -167,6 +187,7 @@ export interface PromQLGenerationResult {
   explanation: string;
   recommendedUnit: string;
   alertSuggestion: string;
+  parsedThreshold?: ParsedThreshold;
   validation: PromQLValidation;
   createdAt: string;
 }

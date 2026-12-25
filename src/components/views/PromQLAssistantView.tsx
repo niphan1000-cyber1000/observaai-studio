@@ -267,6 +267,14 @@ export function PromQLAssistantView({
                   <dt className="text-slate-500">Detected Intent</dt>
                   <dd className="text-cyan-400 font-medium">{INTENT_LABELS[response.intent]}</dd>
                 </div>
+                {response.parsedThreshold?.status === 'parsed' && (
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500">Parsed Threshold</dt>
+                    <dd className="font-mono text-orange-300 text-right">
+                      {response.parsedThreshold.operator} {response.parsedThreshold.displayValue}
+                    </dd>
+                  </div>
+                )}
                 <div className="py-2.5 flex items-center justify-between gap-4">
                   <dt className="text-slate-500">Category</dt>
                   <dd className="text-slate-200 font-medium">{response.category}</dd>

@@ -7,22 +7,34 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: "pages"
   cancel-in-progress: false
 
 jobs:
-  verify:
+  verify-ci:
     name: Required CI Gate
     uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  verify-security:
+    name: Required Security Gate
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+      pull-requests: read
 
   prepare-pages:
     name: Package Verified Static Site
     runs-on: ubuntu-latest
-    needs: verify
+    needs: [verify-ci, verify-security]
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
     steps:
       - name: Download verified dist artifact
         uses: actions/download-artifact@v4
@@ -42,6 +54,9 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: prepare-pages
+    permissions:
+      pages: write
+      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

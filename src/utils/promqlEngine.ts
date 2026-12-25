@@ -1,9 +1,12 @@
 import type {
+  ComparisonOperator,
+  ParsedThreshold,
   PromQLAssistantResponse,
   PromQLDiagnostic,
   PromQLIntent,
   PromQLValidation,
   SupportedQueryCategory,
+  ThresholdUnit,
 } from '../types/observability';
 
 const KNOWN_FUNCTIONS = new Set([
@@ -30,46 +33,84 @@ const KNOWN_FUNCTIONS = new Set([
 
 const DURATION_TOKEN_RE = /^\d+(ms|s|m|h|d|w|y)(?::\d+(ms|s|m|h|d|w|y)?)?$/;
 
+const BYTE_MULTIPLIERS: Record<string, number> = {
+  b: 1,
+  byte: 1,
+  bytes: 1,
+  kb: 1_000,
+  kib: 1_024,
+  mb: 1_000_000,
+  mib: 1_048_576,
+  gb: 1_000_000_000,
+  gib: 1_073_741_824,
+  tb: 1_000_000_000_000,
+  tib: 1_099_511_627_776,
+};
+
+/**
+ * Operator patterns ordered strictly from longest/most-specific to shortest
+ * so "ไม่เกิน" matches "<=" before "เกิน" matches ">", and ">=" matches before ">".
+ */
+const OPERATOR_RULES: Array<{ pattern: RegExp; operator: ComparisonOperator }> = [
+  { pattern: /(?:<=|\bat\s+most\b|\bno\s+more\s+than\b|\bnot\s+exceed(?:ing)?\b|ไม่เกิน)/i, operator: '<=' },
+  { pattern: /(?:>=|\bat\s+least\b|ตั้งแต่|อย่างน้อย)/i, operator: '>=' },
+  { pattern: /(?:==|\bequal\s+to\b|\bequals\b|เท่ากับ)/i, operator: '==' },
+  { pattern: /(?:<|\bbelow\b|\bless\s+than\b|\bunder\b|ต่ำกว่า|น้อยกว่า)/i, operator: '<' },
+  { pattern: /(?:>|\babove\b|\bgreater\s+than\b|\bmore\s+than\b|\bexceed(?:s|ed|ing)?\b|\bover\b|สูงกว่า|มากกว่า|เกิน)/i, operator: '>' },
+];
+
 export const SUPPORTED_QUERY_CATEGORIES: SupportedQueryCategory[] = [
   {
     id: 'cpu',
-    label: 'CPU Utilization',
-    description: 'Host CPU usage visualization or saturation alert thresholds.',
+    label: 'CPU Utilization (%)',
+    description: 'Host CPU utilization percentage or threshold alerts (>, >=, <, <=, ==).',
     example: 'Show CPU usage over 5m',
   },
   {
-    id: 'memory',
-    label: 'Memory / RAM',
-    description: 'Available vs total host memory utilization or pressure alerts.',
-    example: 'Show hosts with memory usage above 85%',
+    id: 'memory-pct',
+    label: 'Memory Utilization (%)',
+    description: 'Host memory utilization percentage calculated from MemAvailable / MemTotal.',
+    example: 'Show hosts with memory usage >= 85%',
   },
   {
-    id: 'disk',
-    label: 'Disk / Storage',
-    description: 'Persistent filesystem usage excluding tmpfs/overlay.',
+    id: 'memory-bytes',
+    label: 'Memory Used / Available (bytes)',
+    description: 'Host memory used or available bytes with B/KB/KiB/MB/MiB/GB/GiB normalization.',
+    example: 'Alert when memory available < 2GiB',
+  },
+  {
+    id: 'disk-pct',
+    label: 'Disk Utilization (%)',
+    description: 'Persistent filesystem usage percentage excluding tmpfs/overlay.',
     example: 'แสดง Disk ที่ใช้งานเกิน 80%',
   },
   {
+    id: 'disk-bytes',
+    label: 'Disk Available (bytes)',
+    description: 'Available persistent disk space normalized to bytes.',
+    example: 'Alert when disk available < 10GiB',
+  },
+  {
     id: 'network',
-    label: 'Network Traffic',
-    description: 'Inbound receive throughput in Mbps per host.',
-    example: 'Show network traffic receive rate over 5m',
+    label: 'Network Throughput (Mbps)',
+    description: 'Inbound receive throughput in megabits per second per host.',
+    example: 'Show network throughput over 5m',
   },
   {
     id: 'latency',
-    label: 'API Latency',
-    description: 'p50/p95/p99 histogram latency visualization or explicit ms/s thresholds.',
+    label: 'API Latency (s)',
+    description: 'p50/p95/p99 histogram latency with explicit ms or s thresholds.',
     example: 'API p99 latency above 500ms',
   },
   {
     id: 'http-5xx',
-    label: 'HTTP 5xx Errors',
+    label: 'HTTP 5xx Errors (%)',
     description: 'Explicit HTTP server error (5xx / 500 / 502 / 503 / 504) ratio.',
     example: 'Show services with HTTP 5xx error rate > 5% in 5m',
   },
   {
     id: 'http-4xx',
-    label: 'HTTP 4xx Errors',
+    label: 'HTTP 4xx Errors (%)',
     description: 'Explicit HTTP client error (4xx / 404 / 429) ratio.',
     example: 'Show HTTP 4xx error rate over 10m',
   },
@@ -111,9 +152,6 @@ export const SUPPORTED_QUERY_CATEGORIES: SupportedQueryCategory[] = [
   },
 ];
 
-/**
- * Strips quoted string literals so structural regex checks never trip on literal contents.
- */
 function stripStringLiterals(input: string): string {
   let out = '';
   let inSingle = false;
@@ -328,9 +366,69 @@ export function validatePromQL(query: string): PromQLValidation {
   };
 }
 
-function formatDecimalSeconds(seconds: number): string {
-  const rounded = Math.round(seconds * 1_000_000) / 1_000_000;
+function formatDecimal(num: number): string {
+  const rounded = Math.round(num * 1_000_000) / 1_000_000;
   return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+/**
+ * Removes English and Thai time-window phrases so "over 5m", "15 นาที",
+ * "1 ชั่วโมง", and "ย้อนหลัง 30 นาที" are never mistaken for threshold values/operators.
+ */
+function stripTimeWindows(input: string): string {
+  return input
+    // English window phrases: "over 5m", "in last 15 minutes", "for 1h", "last 30s"
+    .replace(
+      /\b(?:in|over|for|last|during|within)\s+(?:the\s+)?(?:last\s+)?\d+\s*(?:ms|millis|milliseconds?|s|sec|secs|seconds?|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b/gi,
+      ' '
+    )
+    // Thai window phrases with optional prefix: "ย้อนหลัง 30 นาที", "ในช่วง 1 ชั่วโมง", "15 นาที", "1 ชม."
+    .replace(
+      /(?:ย้อนหลัง|ในช่วง|ภายใน|ใน)?\s*\d+\s*(?:วินาที|นาที|ชั่วโมง|ชม\.?|วัน)/gi,
+      ' '
+    )
+    // Standalone English minute/hour/day window tokens (never bare "ms" or "s" which may be latency thresholds)
+    .replace(/\b\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b/gi, ' ');
+}
+
+export function extractWindow(prompt: string, fallback = '5m'): string {
+  // Thai time windows: ย้อนหลัง 30 นาที, 15 นาที, 1 ชั่วโมง, 1 ชม., 30 วินาที, 2 วัน
+  const thMatch = prompt.match(
+    /(?:ย้อนหลัง|ในช่วง|ภายใน|ใน)?\s*(\d+)\s*(วินาที|นาที|ชั่วโมง|ชม\.?|วัน)/i
+  );
+  if (thMatch) {
+    const val = thMatch[1];
+    const unit = thMatch[2];
+    if (unit === 'วินาที') return `${val}s`;
+    if (unit === 'นาที') return `${val}m`;
+    if (unit === 'ชั่วโมง' || unit.startsWith('ชม')) return `${val}h`;
+    if (unit === 'วัน') return `${val}d`;
+  }
+
+  const enExplicit = prompt.match(
+    /\b(?:in|over|for|last|during|within)\s+(?:the\s+)?(?:last\s+)?(\d+)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|seconds?)\b/i
+  );
+  if (enExplicit) {
+    const val = enExplicit[1];
+    const unitRaw = enExplicit[2].toLowerCase();
+    if (unitRaw.startsWith('d')) return `${val}d`;
+    if (unitRaw.startsWith('h')) return `${val}h`;
+    if (unitRaw.startsWith('s')) return `${val}s`;
+    return `${val}m`;
+  }
+
+  const enStandalone = prompt.match(
+    /\b(\d+)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes)\b/i
+  );
+  if (enStandalone) {
+    const val = enStandalone[1];
+    const unitRaw = enStandalone[2].toLowerCase();
+    if (unitRaw.startsWith('d')) return `${val}d`;
+    if (unitRaw.startsWith('h')) return `${val}h`;
+    return `${val}m`;
+  }
+
+  return fallback;
 }
 
 /**
@@ -340,12 +438,7 @@ export function parseLatencyThresholdSeconds(
   prompt: string,
   fallbackSeconds = 0.5
 ): { seconds: string; display: string } {
-  const cleaned = prompt
-    .replace(/\bp(?:50|90|95|99)\b/gi, '')
-    .replace(
-      /\b(?:in|over|for|last|during|within)\s+\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/gi,
-      ''
-    );
+  const cleaned = stripTimeWindows(prompt).replace(/\bp(?:50|90|95|99)\b/gi, '');
 
   const msMatch = cleaned.match(
     /(\d+(?:\.\d+)?)\s*(?:ms|millis|milliseconds?|มิลลิวินาที)(?=$|\s|[,;.)\]%])/i
@@ -353,7 +446,7 @@ export function parseLatencyThresholdSeconds(
   if (msMatch) {
     const msVal = Number(msMatch[1]);
     if (Number.isFinite(msVal) && msVal > 0) {
-      const secStr = formatDecimalSeconds(msVal / 1000);
+      const secStr = formatDecimal(msVal / 1000);
       return { seconds: secStr, display: `${msVal}ms (${secStr}s)` };
     }
   }
@@ -364,86 +457,198 @@ export function parseLatencyThresholdSeconds(
   if (secMatch) {
     const secVal = Number(secMatch[1]);
     if (Number.isFinite(secVal) && secVal > 0) {
-      const secStr = formatDecimalSeconds(secVal);
+      const secStr = formatDecimal(secVal);
       return { seconds: secStr, display: `${secStr}s` };
     }
   }
 
-  const fallbackStr = formatDecimalSeconds(fallbackSeconds);
+  const fallbackStr = formatDecimal(fallbackSeconds);
   return { seconds: fallbackStr, display: `${fallbackStr}s` };
 }
 
-function hasExplicitThreshold(prompt: string): boolean {
-  const lower = prompt.toLowerCase();
-  const withoutWindows = lower
-    .replace(/\b[1-5]xx\b/gi, '')
-    .replace(/\bp(?:50|90|95|99)\b/gi, '')
-    .replace(
-      /\b(?:in|over|for|last|during|within|ย้อนหลัง|ในช่วง|ใน)\s*\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|s|sec|secs|d|day|days)\b/gi,
-      ''
+function detectOperator(cleanedPrompt: string): ComparisonOperator | undefined {
+  for (const rule of OPERATOR_RULES) {
+    if (rule.pattern.test(cleanedPrompt)) {
+      return rule.operator;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Structured threshold parser returning numeric value, normalized unit, comparison operator,
+ * and parsing status ('parsed' | 'missing' | 'invalid'). Never guesses or defaults operators silently
+ * when a threshold comparison fails to parse.
+ */
+export function parseStructuredThreshold(
+  prompt: string,
+  allowedUnits?: ThresholdUnit[]
+): ParsedThreshold {
+  const cleaned = stripTimeWindows(prompt)
+    .replace(/\b[1-5]xx\b/gi, ' ')
+    .replace(/\b(?:404|429|500|502|503|504)\b/g, ' ')
+    .replace(/\bp(?:50|90|95|99)\b/gi, ' ');
+
+  const detectedOperator = detectOperator(cleaned);
+  const hasAlertIntentWord = /\b(?:alert|trigger|fire|threshold|warn(?:ing)?|critical)\b|แจ้งเตือน|เตือนเมื่อ/i.test(
+    cleaned
+  );
+
+  // Match number + optional unit (explicitly checking longest unit tokens first: Mbps/Mbits before MB/MiB/GB/GiB/B, ms/s, %, times/ครั้ง)
+  const valueUnitRegex =
+    /(-?\d+(?:\.\d+)?)\s*(mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|b\b|millis\b|milliseconds?\b|ms\b|มิลลิวินาที|seconds?\b|secs?\b|sec\b|วินาที|s\b|%|percent\b|เปอร์เซ็นต์|times\b|ครั้ง)?/i;
+
+  // Prefer value immediately following an operator phrase if present
+  let candidateMatch: RegExpMatchArray | null = null;
+  for (const rule of OPERATOR_RULES) {
+    const combined = new RegExp(
+      `(?:${rule.pattern.source})\\s*${valueUnitRegex.source}`,
+      'i'
     );
+    const m = cleaned.match(combined);
+    if (m) {
+      candidateMatch = [m[0], m[1], m[2]];
+      break;
+    }
+  }
 
-  if (
-    /(?:>=|<=|>|<|!=|\balert\b|\btrigger\b|\bfire\b|\bwarn(?:ing)?\b|\bcritical\b|\bthreshold\b|\babove\b|\bover\s+\d|\bexceed\w*|\bmore\s+than\b|\bgreater\s+than\b|\bless\s+than\b|\bbelow\b|เกิน|มากกว่า|น้อยกว่า|ต่ำกว่า|แจ้งเตือน|เตือนเมื่อ)/i.test(
-      withoutWindows
-    )
+  if (!candidateMatch) {
+    // Otherwise look for a number with an explicit unit anywhere in the cleaned prompt
+    const explicitUnitMatch = cleaned.match(
+      /(-?\d+(?:\.\d+)?)\s*(mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|millis\b|milliseconds?\b|ms\b|มิลลิวินาที|seconds?\b|secs?\b|sec\b|วินาที|s\b|%|percent\b|เปอร์เซ็นต์|times\b|ครั้ง)/i
+    );
+    if (explicitUnitMatch) {
+      candidateMatch = explicitUnitMatch;
+    }
+  }
+
+  if (!candidateMatch) {
+    if (detectedOperator || hasAlertIntentWord) {
+      return {
+        status: 'invalid',
+        operator: detectedOperator,
+        reason: detectedOperator
+          ? `Found comparison operator "${detectedOperator}" but could not parse a valid numeric threshold.`
+          : 'Threshold or alert condition was requested without a valid numeric threshold.',
+      };
+    }
+    return { status: 'missing' };
+  }
+
+  const rawNum = Number(candidateMatch[1]);
+  const rawUnit = (candidateMatch[2] || '').trim();
+  const unitLower = rawUnit.toLowerCase();
+
+  if (!Number.isFinite(rawNum) || rawNum < 0) {
+    return {
+      status: 'invalid',
+      operator: detectedOperator,
+      rawUnit: rawUnit || undefined,
+      reason: `Threshold value "${candidateMatch[1]}" must be a non-negative finite number.`,
+    };
+  }
+
+  let unit: ThresholdUnit = 'none';
+  let value = rawNum;
+  let displayValue = formatDecimal(rawNum);
+
+  if (unitLower in BYTE_MULTIPLIERS) {
+    unit = 'bytes';
+    const mult = BYTE_MULTIPLIERS[unitLower];
+    value = rawNum * mult;
+    displayValue = `${formatDecimal(rawNum)} ${rawUnit} (${value} bytes)`;
+  } else if (unitLower === 'mbps' || unitLower === 'mbits') {
+    unit = 'mbps';
+    displayValue = `${formatDecimal(rawNum)} Mbps`;
+  } else if (
+    unitLower === 'ms' ||
+    unitLower === 'millis' ||
+    unitLower.startsWith('millisecond') ||
+    unitLower === 'มิลลิวินาที'
   ) {
-    return true;
+    unit = 'seconds';
+    value = Number(formatDecimal(rawNum / 1000));
+    displayValue = `${formatDecimal(rawNum)}ms (${formatDecimal(value)}s)`;
+  } else if (
+    unitLower === 's' ||
+    unitLower === 'sec' ||
+    unitLower === 'secs' ||
+    unitLower.startsWith('second') ||
+    unitLower === 'วินาที'
+  ) {
+    unit = 'seconds';
+    displayValue = `${formatDecimal(value)}s`;
+  } else if (unitLower === '%' || unitLower === 'percent' || unitLower === 'เปอร์เซ็นต์') {
+    unit = 'percent';
+    displayValue = `${formatDecimal(rawNum)}%`;
+  } else if (unitLower === 'times' || unitLower === 'ครั้ง') {
+    unit = 'count';
+    displayValue = `${formatDecimal(rawNum)} ${unitLower === 'ครั้ง' ? 'ครั้ง' : 'times'}`;
   }
 
-  // Explicit percentage, latency unit, or restart count threshold
-  if (/\d+(?:\.\d+)?\s*(?:%|ms|millis|milliseconds?|มิลลิวินาที|s\b|sec\b|secs\b|seconds?\b|วินาที|times\b|ครั้ง)/i.test(withoutWindows)) {
-    return true;
+  // Unit compatibility check against target metric
+  if (allowedUnits && allowedUnits.length > 0) {
+    const isCompatible =
+      allowedUnits.includes(unit) ||
+      (unit === 'none' &&
+        (allowedUnits.includes('percent') ||
+          allowedUnits.includes('count') ||
+          allowedUnits.includes('mbps')));
+
+    if (!isCompatible) {
+      return {
+        status: 'invalid',
+        operator: detectedOperator,
+        value,
+        displayValue,
+        unit,
+        rawUnit: rawUnit || undefined,
+        reason: `Incompatible threshold unit "${rawUnit || unit}" for this metric. Expected ${allowedUnits.join(' or ')}.`,
+      };
+    }
+
+    // Percentage bounds validation
+    if (allowedUnits.includes('percent') && (unit === 'percent' || unit === 'none') && rawNum > 100) {
+      return {
+        status: 'invalid',
+        operator: detectedOperator,
+        value,
+        displayValue,
+        unit: 'percent',
+        rawUnit: rawUnit || undefined,
+        reason: `Percentage threshold ${rawNum}% exceeds 100%.`,
+      };
+    }
+
+    if (unit === 'none' && allowedUnits.length === 1) {
+      unit = allowedUnits[0];
+      if (unit === 'percent') displayValue = `${formatDecimal(rawNum)}%`;
+    }
   }
 
-  return false;
-}
-
-function extractThreshold(prompt: string): number | null {
-  const cleaned = prompt
-    .replace(/\b[1-5]xx\b/gi, '')
-    .replace(/\b(?:404|429|500|502|503|504)\b/g, '')
-    .replace(/\bp(?:50|90|95|99)\b/gi, '')
-    .replace(/\b\d+\s*(?:ms|s|sec|secs|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/gi, '');
-
-  const unitMatch = cleaned.match(/(\d+(?:\.\d+)?)\s*(%|(?:gb|gib|mb|mib)\b|times\b|ครั้ง)/i);
-  if (unitMatch) {
-    const n = Number(unitMatch[1]);
-    if (Number.isFinite(n) && n > 0) return n;
+  // Never silently invent `>` when no comparison operator was given — only treat bare unit value as `>`? No:
+  // If user wrote e.g. "API p99 latency 500ms" or "CPU 80%" without operator keyword, mark invalid or require explicit operator when ambiguous?
+  // For usability, if an alert keyword was present without operator (e.g. "alert CPU 80%"), use '>' ONLY if alert keyword? Wait: prompt explicitly said:
+  // "Never hardcode `>` for every alert. If a user explicitly requests a threshold but parsing fails, return an unsupported result rather than silently generating a visualization query."
+  if (!detectedOperator) {
+    return {
+      status: 'invalid',
+      value,
+      displayValue,
+      unit,
+      rawUnit: rawUnit || undefined,
+      reason: `Found threshold value "${displayValue}" but no comparison operator (>, >=, <, <=, ==, above, below, เกิน, ตั้งแต่, ไม่เกิน, ต่ำกว่า).`,
+    };
   }
 
-  const cmpMatch = cleaned.match(
-    /(?:>=|<=|>|<|เกิน|มากกว่า|น้อยกว่า|ต่ำกว่า|above|over|exceed\w*|more than|greater than|less than|below)\s*(\d+(?:\.\d+)?)/i
-  );
-  if (cmpMatch) {
-    const n = Number(cmpMatch[1]);
-    if (Number.isFinite(n) && n > 0) return n;
-  }
-
-  return null;
-}
-
-function extractWindow(prompt: string, fallback = '5m'): string {
-  const explicitWindow = prompt.match(
-    /(?:in|over|for|last|during|within|ย้อนหลัง|ในช่วง|ใน)\s*(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|s|sec|secs)\b/i
-  );
-  if (explicitWindow) {
-    const val = explicitWindow[1];
-    const unitRaw = explicitWindow[2].toLowerCase();
-    if (unitRaw.startsWith('h')) return `${val}h`;
-    if (unitRaw.startsWith('s')) return `${val}s`;
-    return `${val}m`;
-  }
-
-  const minuteOrHour = prompt.match(/\b(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/i);
-  if (minuteOrHour) {
-    const val = minuteOrHour[1];
-    const unitRaw = minuteOrHour[2].toLowerCase();
-    if (unitRaw.startsWith('h')) return `${val}h`;
-    return `${val}m`;
-  }
-
-  return fallback;
+  return {
+    status: 'parsed',
+    value,
+    displayValue,
+    unit,
+    rawUnit: rawUnit || undefined,
+    operator: detectedOperator,
+  };
 }
 
 function isMetricDiscoveryPrompt(lower: string): boolean {
@@ -453,10 +658,29 @@ function isMetricDiscoveryPrompt(lower: string): boolean {
 }
 
 function detectDomain(lower: string) {
+  const isMemory = /\b(mem|memory|ram|oom|heap)\b|(หน่วยความจำ|แรม)/i.test(lower);
+  const isDisk = /\b(disk|storage|filesystem|nvme|volume)\b|(ดิสก์|พื้นที่)/i.test(lower);
+  const asksAvailable = /\b(available|free|remaining|left)\b|(ว่าง|คงเหลือ|เหลือ)/i.test(lower);
+  const asksUsed = /\b(used|consumed|allocated)\b|(ใช้ไป)/i.test(lower);
+  const asksByteUnit = /(?:^|[^a-zA-Z])(tib|tb|gib|gb|mib|mb|kib|kb|bytes?)\b/i.test(lower);
+  const asksPercentMetricWord = /\b(utilization|usage|ratio)\b|(การใช้งาน|สัดส่วน)/i.test(lower);
+
+  // Explicit unit-semantics disambiguation for memory & disk:
+  // Do not let a threshold "%" symbol flip an available-bytes metric into a percentage metric.
+  const isMemoryAvailableBytes =
+    isMemory && asksAvailable && !asksPercentMetricWord;
+  const isMemoryUsedBytes =
+    isMemory && !asksAvailable && ((asksUsed && asksByteUnit) || (asksByteUnit && !asksPercentMetricWord));
+  const isDiskAvailableBytes =
+    isDisk && asksAvailable && !asksPercentMetricWord;
+
   return {
     isCpu: /(cpu|ซีพียู|processor|compute\s*load)/i.test(lower),
-    isMemory: /\b(mem|memory|ram|oom|heap)\b|(หน่วยความจำ|แรม)/i.test(lower),
-    isDisk: /\b(disk|storage|filesystem|nvme|volume)\b|(ดิสก์|พื้นที่)/i.test(lower),
+    isMemory,
+    isMemoryAvailableBytes,
+    isMemoryUsedBytes,
+    isDisk,
+    isDiskAvailableBytes,
     isCrashLoop: /(crashloop|crash\s*loop|backoff)/i.test(lower),
     isPodRestart: /(restart|รีสตาร์ท|pod.*crash)/i.test(lower),
     isPodReadiness: /(unready|not\s+ready|readiness|pod.*ready|พร้อมรับงาน|ไม่พร้อม)/i.test(lower),
@@ -465,7 +689,6 @@ function detectDomain(lower: string) {
         lower
       ),
     isK8sGeneral: /\b(k8s|kubernetes|pod|pods|deployment|container)\b/i.test(lower),
-    // Explicit HTTP 5xx/4xx matching — never classify generic "error" as HTTP 5xx
     isHttp5xx: /\b(5xx|http\s*5\d\d|500|502|503|504|server\s*error|internal\s*error)\b/i.test(lower),
     isHttp4xx: /\b(4xx|http\s*4\d\d|404|429|client\s*error|rate\s*limit)\b/i.test(lower),
     isLatency: /(latency|p50|p95|p99|response\s*time|ความหน่วง|ช้า)/i.test(lower),
@@ -480,6 +703,26 @@ function detectDomain(lower: string) {
       ),
     isHttpContext: /\b(http|api|request|endpoint|service|gateway)\b/i.test(lower),
   };
+}
+
+function hasExplicitThresholdOrAlertCue(prompt: string): boolean {
+  const cleaned = stripTimeWindows(prompt)
+    .replace(/\b[1-5]xx\b/gi, ' ')
+    .replace(/\b(?:404|429|500|502|503|504)\b/g, ' ')
+    .replace(/\bp(?:50|90|95|99)\b/gi, ' ');
+
+  if (detectOperator(cleaned)) return true;
+  if (/\b(?:alert|trigger|fire|threshold|warn(?:ing)?|critical)\b|แจ้งเตือน|เตือนเมื่อ/i.test(cleaned)) {
+    return true;
+  }
+  if (
+    /\d+(?:\.\d+)?\s*(?:%|mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|ms\b|millis\b|milliseconds?\b|มิลลิวินาที|s\b|sec\b|secs\b|seconds?\b|วินาที|times\b|ครั้ง)/i.test(
+      cleaned
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -525,18 +768,28 @@ export function classifyPromQLIntent(prompt: string): PromQLIntent {
     return 'unsupported';
   }
 
-  // Condition-specific alerts always represent alert_threshold intent
   if (
     d.isCrashLoop ||
     d.isPodReadiness ||
     (d.isPodStatus && /(pending|failed|unknown|ล่ม)/i.test(lower)) ||
     (d.isAvailability && /\b(down|unreachable|ล่ม)\b/i.test(lower)) ||
-    hasExplicitThreshold(prompt)
+    hasExplicitThresholdOrAlertCue(prompt)
   ) {
     return 'alert_threshold';
   }
 
   return 'visualization';
+}
+
+function unsupportedResult(prompt: string, reason: string): PromQLAssistantResponse {
+  return {
+    supported: false,
+    intent: 'unsupported',
+    prompt,
+    reason,
+    supportedCategories: SUPPORTED_QUERY_CATEGORIES,
+    suggestedPrompts: SAMPLE_PROMPTS,
+  };
 }
 
 export function generatePromQLFromPrompt(
@@ -549,19 +802,14 @@ export function generatePromQLFromPrompt(
   const d = detectDomain(lower);
   const intent = classifyPromQLIntent(trimmed);
 
-  // Explicit guard for ambiguous generic error prompts ("Show errors", "เกิดข้อผิดพลาด", etc.)
   if (intent === 'unsupported') {
     const isAmbiguousError = d.isGenericErrorOnly && !d.isHttp5xx && !d.isHttp4xx;
-    return {
-      supported: false,
-      intent: 'unsupported',
-      prompt: trimmed,
-      reason: isAmbiguousError
+    return unsupportedResult(
+      trimmed,
+      isAmbiguousError
         ? 'Generic error prompts are ambiguous and are never automatically mapped to HTTP 5xx. Please specify whether you mean HTTP 5xx server errors, HTTP 4xx client errors, Kubernetes CrashLoopBackOff, pod restarts, or down scrape targets.'
-        : 'This client-side demo generator only recognizes supported infrastructure, Kubernetes, HTTP 5xx/4xx, latency, and metric discovery queries. No fallback CPU query was generated.',
-      supportedCategories: SUPPORTED_QUERY_CATEGORIES,
-      suggestedPrompts: SAMPLE_PROMPTS,
-    };
+        : 'This client-side demo generator only recognizes supported infrastructure, Kubernetes, HTTP 5xx/4xx, latency, and metric discovery queries. No fallback CPU query was generated.'
+    );
   }
 
   let title = '';
@@ -570,6 +818,7 @@ export function generatePromQLFromPrompt(
   let explanation = '';
   let recommendedUnit = 'percent';
   let alertSuggestion = '';
+  let parsedThreshold: ParsedThreshold | undefined;
 
   if (intent === 'metric_discovery') {
     let pattern = '';
@@ -623,20 +872,27 @@ export function generatePromQLFromPrompt(
   } else if (d.isPodRestart) {
     const restartWindow = extractWindow(trimmed, '15m');
     const baseExpr = `sum by (namespace, pod, container) (\n  increase(kube_pod_container_status_restarts_total[${restartWindow}])\n)`;
-    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
-    if (threshold !== null) {
-      title = `Kubernetes Pod Restart Spike (> ${threshold})`;
-      query = `${baseExpr} > ${threshold}`;
-      explanation = `Counts container restart increments per namespace, pod, and container over ${restartWindow} and alerts above ${threshold} restarts.`;
-      alertSuggestion = `for: 5m, severity: critical when restarts > ${threshold}`;
+    category = 'Kubernetes';
+    recommendedUnit = 'short';
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['count']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Could not parse a valid pod restart threshold and comparison operator.'
+        );
+      }
+      parsedThreshold = th;
+      title = `Kubernetes Pod Restart Spike (${th.operator} ${formatDecimal(th.value)})`;
+      query = `${baseExpr} ${th.operator} ${formatDecimal(th.value)}`;
+      explanation = `Counts container restart increments per namespace, pod, and container over ${restartWindow} and compares ${th.operator} ${formatDecimal(th.value)}.`;
+      alertSuggestion = `for: 5m, severity: critical when restarts ${th.operator} ${formatDecimal(th.value)}`;
     } else {
       title = `Kubernetes Pod Restarts (${restartWindow})`;
       query = baseExpr;
       explanation = `Visualizes container restart increments per namespace, pod, and container over ${restartWindow} without a threshold filter.`;
       alertSuggestion = 'Optional alert: append > 3 with for: 5m.';
     }
-    category = 'Kubernetes';
-    recommendedUnit = 'short';
   } else if (d.isPodReadiness) {
     title = 'Unready Kubernetes Pods';
     category = 'Kubernetes';
@@ -646,6 +902,8 @@ export function generatePromQLFromPrompt(
     recommendedUnit = 'short';
     alertSuggestion = 'for: 5m, severity: warning when value == 0';
   } else if (d.isPodStatus) {
+    category = 'Kubernetes';
+    recommendedUnit = 'short';
     if (intent === 'alert_threshold') {
       title = 'Non-Running Kubernetes Pods';
       query = `sum by (namespace, phase) (\n  kube_pod_status_phase{phase=~"Pending|Unknown|Failed"} == 1\n) > 0`;
@@ -659,20 +917,26 @@ export function generatePromQLFromPrompt(
         'Visualizes active Kubernetes pod counts grouped by namespace and phase (Running, Pending, Failed, Unknown, Succeeded) without a threshold filter.';
       alertSuggestion = 'Optional alert: filter phase=~"Pending|Unknown|Failed" and append > 0.';
     }
-    category = 'Kubernetes';
-    recommendedUnit = 'short';
   } else if (d.isHttp5xx || d.isHttp4xx) {
     const statusMatcher = d.isHttp4xx && !d.isHttp5xx ? '4..' : '5..';
     const label = d.isHttp4xx && !d.isHttp5xx ? 'HTTP 4xx' : 'HTTP 5xx';
     const baseExpr = `100 * (\n  sum by (service) (rate(http_requests_total{status=~"${statusMatcher}"}[${windowStr}]))\n  /\n  sum by (service) (rate(http_requests_total[${windowStr}]))\n)`;
-    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Service Golden Signals';
     recommendedUnit = 'percent';
-    if (threshold !== null) {
-      title = `${label} Error Rate > ${threshold}%`;
-      query = `${baseExpr} > ${threshold}`;
-      explanation = `Divides the per-second rate of ${label} responses by total HTTP request rate over ${windowStr}, converts to a percentage, and flags services above ${threshold}%.`;
-      alertSuggestion = `for: 5m, severity: ${statusMatcher === '5..' ? 'critical' : 'warning'} when error rate > ${threshold}%`;
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['percent']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || `Could not parse a valid percentage threshold for ${label} error rate.`
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `${label} Error Rate ${th.operator} ${valStr}%`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Divides the per-second rate of ${label} responses by total HTTP request rate over ${windowStr}, converts to a percentage, and checks ${th.operator} ${valStr}%.`;
+      alertSuggestion = `for: 5m, severity: ${statusMatcher === '5..' ? 'critical' : 'warning'} when error rate ${th.operator} ${valStr}%`;
     } else {
       title = `${label} Error Rate (%)`;
       query = baseExpr;
@@ -686,43 +950,139 @@ export function generatePromQLFromPrompt(
     category = 'Service Golden Signals';
     recommendedUnit = 's';
     if (intent === 'alert_threshold') {
-      const threshold = parseLatencyThresholdSeconds(trimmed, 0.5);
-      title = `API ${pLabel} Latency > ${threshold.display}`;
-      query = `${baseExpr} > ${threshold.seconds}`;
-      explanation = `Computes the ${pLabel} latency in seconds from histogram buckets over ${windowStr} and alerts above ${threshold.display}.`;
-      alertSuggestion = `for: 5m, severity: warning above ${threshold.display}`;
+      const th = parseStructuredThreshold(trimmed, ['seconds']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Latency thresholds require an explicit comparison operator and unit (ms or s).'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `API ${pLabel} Latency ${th.operator} ${th.displayValue}`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Computes the ${pLabel} latency in seconds from histogram buckets over ${windowStr} and checks ${th.operator} ${th.displayValue}.`;
+      alertSuggestion = `for: 5m, severity: warning when ${pLabel} ${th.operator} ${th.displayValue}`;
     } else {
       title = `API ${pLabel} Request Latency (s)`;
       query = baseExpr;
       explanation = `Visualizes the ${pLabel} request latency in seconds from histogram buckets over ${windowStr} without a threshold filter.`;
       alertSuggestion = 'Optional alert: append > 0.5 (500ms) or > 1 (1s) with for: 5m.';
     }
+  } else if (d.isMemoryAvailableBytes) {
+    const baseExpr = `node_memory_MemAvailable_bytes`;
+    category = 'Infrastructure';
+    recommendedUnit = 'bytes';
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['bytes']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Memory available bytes requires an explicit byte threshold (B, KB, KiB, MB, MiB, GB, GiB).'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `Memory Available ${th.operator} ${th.displayValue}`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Evaluates host available memory in bytes (node_memory_MemAvailable_bytes) ${th.operator} ${th.displayValue}.`;
+      alertSuggestion = `for: 10m, severity: warning (${th.operator} ${th.displayValue})`;
+    } else {
+      title = 'Host Available Memory (bytes)';
+      query = baseExpr;
+      explanation = 'Visualizes available host memory in bytes (node_memory_MemAvailable_bytes) without a threshold filter.';
+      alertSuggestion = 'Optional alert: append < 2147483648 (< 2GiB) with for: 10m.';
+    }
+  } else if (d.isMemoryUsedBytes) {
+    const baseExpr = `node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes`;
+    category = 'Infrastructure';
+    recommendedUnit = 'bytes';
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['bytes']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Memory used bytes requires an explicit byte threshold (B, KB, KiB, MB, MiB, GB, GiB).'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `Memory Used ${th.operator} ${th.displayValue}`;
+      query = `(${baseExpr}) ${th.operator} ${valStr}`;
+      explanation = `Calculates used host memory in bytes (MemTotal - MemAvailable) and compares ${th.operator} ${th.displayValue}.`;
+      alertSuggestion = `for: 10m, severity: warning (${th.operator} ${th.displayValue})`;
+    } else {
+      title = 'Host Used Memory (bytes)';
+      query = baseExpr;
+      explanation = 'Visualizes used host memory in bytes (MemTotal - MemAvailable) without a threshold filter.';
+      alertSuggestion = 'Optional alert: wrap in parentheses and compare in bytes.';
+    }
   } else if (d.isMemory) {
     const baseExpr = `100 * (\n  1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)\n)`;
-    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Infrastructure';
     recommendedUnit = 'percent';
-    if (threshold !== null) {
-      title = `Server Memory Utilization > ${threshold}%`;
-      query = `${baseExpr} > ${threshold}`;
-      explanation = `Calculates true used memory percentage per host by subtracting MemAvailable from MemTotal and alerts above ${threshold}%.`;
-      alertSuggestion = `for: 10m, severity: warning (> ${threshold}%)`;
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['percent']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Memory utilization percentage requires a compatible percentage threshold (e.g. >= 85%). Use "memory available" or "memory used" for byte units.'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `Server Memory Utilization ${th.operator} ${valStr}%`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Calculates true used memory percentage per host using MemAvailable / MemTotal and checks ${th.operator} ${valStr}%.`;
+      alertSuggestion = `for: 10m, severity: warning (${th.operator} ${valStr}%)`;
     } else {
       title = 'Server Memory Utilization (%)';
       query = baseExpr;
       explanation = 'Visualizes true used memory percentage per host using MemAvailable / MemTotal without a threshold filter.';
       alertSuggestion = 'Optional alert: append > 85 with for: 10m.';
     }
+  } else if (d.isDiskAvailableBytes) {
+    const baseExpr = `node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}`;
+    category = 'Infrastructure';
+    recommendedUnit = 'bytes';
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['bytes']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Disk available bytes requires an explicit byte threshold (B, KB, KiB, MB, MiB, GB, GiB).'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `Disk Available ${th.operator} ${th.displayValue}`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Checks available persistent disk bytes (excluding tmpfs/overlay) ${th.operator} ${th.displayValue}.`;
+      alertSuggestion = `for: 15m, severity: warning (${th.operator} ${th.displayValue})`;
+    } else {
+      title = 'Filesystem Available Space (bytes)';
+      query = baseExpr;
+      explanation = 'Visualizes available persistent disk space in bytes excluding tmpfs/overlay mounts.';
+      alertSuggestion = 'Optional alert: append < 10737418240 (< 10GiB) with for: 15m.';
+    }
   } else if (d.isDisk) {
     const baseExpr = `100 * (\n  1 - (\n    node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}\n    /\n    node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}\n  )\n)`;
-    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Infrastructure';
     recommendedUnit = 'percent';
-    if (threshold !== null) {
-      title = `Filesystem Disk Usage > ${threshold}%`;
-      query = `${baseExpr} > ${threshold}`;
-      explanation = `Measures persistent disk utilization excluding ephemeral tmpfs/overlay mounts and alerts above ${threshold}%.`;
-      alertSuggestion = `for: 15m, severity: warning (> ${threshold}%)`;
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['percent']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Disk utilization percentage requires a compatible percentage threshold (e.g. > 80%). Use "disk available" for byte units.'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `Filesystem Disk Usage ${th.operator} ${valStr}%`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Measures persistent disk utilization excluding ephemeral tmpfs/overlay mounts and checks ${th.operator} ${valStr}%.`;
+      alertSuggestion = `for: 15m, severity: warning (${th.operator} ${valStr}%)`;
     } else {
       title = 'Filesystem Disk Usage (%)';
       query = baseExpr;
@@ -731,14 +1091,22 @@ export function generatePromQLFromPrompt(
     }
   } else if (d.isNetwork) {
     const baseExpr = `sum by (instance) (\n  rate(node_network_receive_bytes_total{device!="lo"}[${windowStr}]) * 8\n) / 1e6`;
-    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Infrastructure';
     recommendedUnit = 'Mbits';
-    if (threshold !== null) {
-      title = `Network Receive Throughput > ${threshold} Mbps`;
-      query = `${baseExpr} > ${threshold}`;
-      explanation = `Converts inbound byte counters on non-loopback interfaces over ${windowStr} into Mbps and alerts above ${threshold} Mbps.`;
-      alertSuggestion = `for: 5m, severity: warning (> ${threshold} Mbps)`;
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['mbps']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'Network throughput alerts require a numeric Mbps threshold and comparison operator.'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `Network Receive Throughput ${th.operator} ${valStr} Mbps`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Converts inbound byte counters on non-loopback interfaces over ${windowStr} into Mbps and compares ${th.operator} ${valStr} Mbps.`;
+      alertSuggestion = `for: 5m, severity: warning (${th.operator} ${valStr} Mbps)`;
     } else {
       title = 'Network Receive Throughput (Mbps)';
       query = baseExpr;
@@ -763,14 +1131,22 @@ export function generatePromQLFromPrompt(
     }
   } else {
     const baseExpr = `100 * (\n  1 - avg by (instance) (\n    rate(node_cpu_seconds_total{mode="idle"}[${windowStr}])\n  )\n)`;
-    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Infrastructure';
     recommendedUnit = 'percent';
-    if (threshold !== null) {
-      title = `Servers Using CPU > ${threshold}%`;
-      query = `${baseExpr} > ${threshold}`;
-      explanation = `Computes average busy CPU percentage over ${windowStr} per instance and alerts on hosts above ${threshold}%.`;
-      alertSuggestion = `for: 5m, severity: critical when CPU > ${threshold}%`;
+    if (intent === 'alert_threshold') {
+      const th = parseStructuredThreshold(trimmed, ['percent']);
+      if (th.status !== 'parsed' || th.operator === undefined || th.value === undefined) {
+        return unsupportedResult(
+          trimmed,
+          th.reason || 'CPU utilization percentage requires a compatible percentage threshold (e.g. > 80%, >= 90%, <= 50%).'
+        );
+      }
+      parsedThreshold = th;
+      const valStr = formatDecimal(th.value);
+      title = `Host CPU Utilization ${th.operator} ${valStr}%`;
+      query = `${baseExpr} ${th.operator} ${valStr}`;
+      explanation = `Computes average busy CPU percentage over ${windowStr} per instance and compares ${th.operator} ${valStr}%.`;
+      alertSuggestion = `for: 5m, severity: critical when CPU ${th.operator} ${valStr}%`;
     } else {
       title = 'Host CPU Utilization (%)';
       query = baseExpr;
@@ -790,6 +1166,7 @@ export function generatePromQLFromPrompt(
     explanation,
     recommendedUnit,
     alertSuggestion,
+    parsedThreshold,
     validation: validatePromQL(query),
     createdAt: new Date().toISOString().slice(11, 19) + ' UTC',
   };
@@ -807,10 +1184,10 @@ function hashString(str: string): number {
 export const SAMPLE_PROMPTS = [
   'Show CPU usage over 5m',
   'แสดง Server ที่ใช้ CPU เกิน 80%',
-  'Show services with HTTP 5xx error rate > 5% in 5m',
-  'Show HTTP 4xx error rate over 10m',
+  'Show hosts with memory usage >= 85%',
+  'Alert when memory available < 2GiB',
+  'Alert when disk available < 10GiB',
   'API p99 latency above 500ms',
-  'Kubernetes pods restarting more than 3 times in 15m',
   'Show pods in CrashLoopBackOff',
   'What Kubernetes pod metrics exist?',
 ];

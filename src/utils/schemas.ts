@@ -45,6 +45,18 @@ export const PromQLValidationSchema = z
   })
   .strict();
 
+export const ParsedThresholdSchema = z
+  .object({
+    status: z.enum(['parsed', 'missing', 'invalid']),
+    value: z.number().finite().optional(),
+    displayValue: z.string().max(120).optional(),
+    unit: z.enum(['percent', 'bytes', 'seconds', 'mbps', 'count', 'none']).optional(),
+    rawUnit: z.string().max(40).optional(),
+    operator: z.enum(['>', '>=', '<', '<=', '==']).optional(),
+    reason: z.string().max(500).optional(),
+  })
+  .strict();
+
 export const PromQLGenerationResultSchema = z
   .object({
     supported: z.literal(true),
@@ -57,6 +69,7 @@ export const PromQLGenerationResultSchema = z
     explanation: z.string().max(2000),
     recommendedUnit: z.string().max(40),
     alertSuggestion: z.string().max(500),
+    parsedThreshold: ParsedThresholdSchema.optional(),
     validation: PromQLValidationSchema,
     createdAt: z.string().max(64),
   })
