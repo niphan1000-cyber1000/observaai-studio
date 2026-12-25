@@ -308,7 +308,7 @@ export function AlertIntelligenceView({
             )}
           </div>
           <CodePanel
-            title="alerts.yml"
+            title="prometheus-alerts.yml"
             languageLabel="Prometheus YAML"
             code={yamlOutput}
             filename="prometheus-alerts.yml"

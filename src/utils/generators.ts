@@ -1,4 +1,5 @@
 import YAML from 'yaml';
+import { validatePromQL } from './promqlEngine';
 import type {
   AlertRuleConfig,
   GrafanaDashboardConfig,
@@ -316,6 +317,10 @@ export function validateAlertRule(rule: AlertRuleConfig): string[] {
   }
   if (!rule.expr.trim()) {
     errors.push('PromQL expression is required.');
+  } else {
+    for (const d of validatePromQL(rule.expr).diagnostics) {
+      if (d.level === 'error') errors.push(`PromQL: ${d.message}`);
+    }
   }
   if (!/^\d+(s|m|h|d)$/.test(rule.forDuration.trim())) {
     errors.push('Duration "for" must look like 30s, 5m, or 1h.');

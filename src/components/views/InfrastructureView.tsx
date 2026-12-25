@@ -146,7 +146,7 @@ export function InfrastructureView({ snapshot }: InfrastructureViewProps) {
         <section className="bg-[#0f172a] border border-slate-800 rounded-lg p-5">
           <div className="mb-4">
             <h3 className="text-sm font-semibold text-slate-100">
-              Network Traffic &amp; Disk I/O
+              Network Traffic
             </h3>
             <p className="text-xs text-slate-400">
               Inbound vs Outbound bandwidth (Mbps)

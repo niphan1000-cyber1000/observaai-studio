@@ -31,7 +31,57 @@ const KNOWN_FUNCTIONS = new Set([
   'sort_desc',
 ]);
 
-const DURATION_TOKEN_RE = /^\d+(ms|s|m|h|d|w|y)(?::\d+(ms|s|m|h|d|w|y)?)?$/;
+// Compound durations such as 1h30m, plus subqueries such as 30m: or 1h:5m.
+const DURATION_TOKEN_RE = /^(?:\d+(?:ms|s|m|h|d|w|y))+(?::(?:\d+(?:ms|s|m|h|d|w|y))*)?$/;
+
+// Functions and modifiers that may legitimately be followed by "()".
+const EMPTY_PARENS_ALLOWED = new Set([
+  'time', 'pi', 'start', 'end', 'on', 'ignoring', 'by', 'without', 'group_left', 'group_right',
+  'hour', 'minute', 'month', 'year', 'day_of_month', 'day_of_week', 'day_of_year', 'days_in_month',
+]);
+
+const PROMQL_KEYWORDS = new Set([
+  'and', 'or', 'unless', 'by', 'without', 'on', 'ignoring', 'group_left', 'group_right',
+  'bool', 'offset', 'atan2',
+]);
+
+/** Returns range-vector functions that were called without a [range] argument. */
+function findMissingRanges(unquoted: string): string[] {
+  const missing: string[] = [];
+  const re = /\b(rate|irate|increase|delta|changes|predict_linear)\s*\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(unquoted)) !== null) {
+    let depth = 1;
+    let i = re.lastIndex;
+    while (i < unquoted.length && depth > 0) {
+      if (unquoted[i] === '(') depth++;
+      else if (unquoted[i] === ')') depth--;
+      i++;
+    }
+    if (depth === 0 && !unquoted.slice(re.lastIndex, i).includes('[')) missing.push(m[1]);
+  }
+  return missing;
+}
+
+/** Detects "foo bar" (two operands with no operator) and a trailing keyword. */
+function findOperandError(unquoted: string): string | undefined {
+  const reduced = unquoted
+    .replace(/#.*$/gm, ' ')
+    .replace(/\{[^}]*\}|\[[^\]]*\]/g, ' ')
+    .replace(/\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)/gi, ' ) ');
+  const tokens = reduced.match(/\d[\w.]*|[a-zA-Z_:][a-zA-Z0-9_:]*|\S/g) || [];
+  const isOperand = (t: string) => /^[\w:]/.test(t) && !PROMQL_KEYWORDS.has(t.toLowerCase());
+  for (let i = 1; i < tokens.length; i++) {
+    if (isOperand(tokens[i - 1]) && isOperand(tokens[i])) {
+      return `Missing operator between "${tokens[i - 1]}" and "${tokens[i]}".`;
+    }
+  }
+  const last = tokens[tokens.length - 1];
+  if (last && PROMQL_KEYWORDS.has(last.toLowerCase())) {
+    return `Expression ends with an incomplete "${last}" clause.`;
+  }
+  return undefined;
+}
 
 const BYTE_MULTIPLIERS: Record<string, number> = {
   b: 1,
@@ -47,13 +97,26 @@ const BYTE_MULTIPLIERS: Record<string, number> = {
   tib: 1_099_511_627_776,
 };
 
+const MBPS_MULTIPLIERS: Record<string, number> = {
+  bps: 0.000001,
+  kbps: 0.001,
+  mbps: 1,
+  mbits: 1,
+  gbps: 1_000,
+  gbits: 1_000,
+};
+
+// A status code is only a status code when it is not being used as a threshold value.
+const STATUS_CODE_RE =
+  /(?<!(?:>|<|=|\babove|\bbelow|\bover|\bunder|\bthan|\bexceed(?:s|ed|ing)?|\bleast|\bmost|เกิน|กว่า|ตั้งแต่|เท่ากับ)\s*)\b(?:404|429|500|502|503|504)\b(?!\s*(?:%|ms\b|[kmg]?bps\b|mbits\b|[kmgt]i?b\b|bytes?\b|times\b|ครั้ง|มิลลิวินาที))/gi;
+
 /**
  * Operator patterns ordered strictly from longest/most-specific to shortest
  * so "ไม่เกิน" matches "<=" before "เกิน" matches ">", and ">=" matches before ">".
  */
 const OPERATOR_RULES: Array<{ pattern: RegExp; operator: ComparisonOperator }> = [
-  { pattern: /(?:<=|\bat\s+most\b|\bno\s+more\s+than\b|\bnot\s+exceed(?:ing)?\b|ไม่เกิน)/i, operator: '<=' },
-  { pattern: /(?:>=|\bat\s+least\b|ตั้งแต่|อย่างน้อย)/i, operator: '>=' },
+  { pattern: /(?:<=|\bat\s+most\b|\bno\s+more\s+than\b|\bnot\s+exceed(?:ing)?\b|\bnot\s+(?:above|over|more\s+than|greater\s+than)\b|n['’]t\s+exceed|ไม่เกิน|ไม่มากกว่า|ไม่สูงกว่า)/i, operator: '<=' },
+  { pattern: /(?:>=|\bat\s+least\b|\bno\s+less\s+than\b|\bnot\s+(?:below|under|less\s+than)\b|ตั้งแต่|อย่างน้อย|ไม่ต่ำกว่า|ไม่น้อยกว่า)/i, operator: '>=' },
   { pattern: /(?:==|\bequal\s+to\b|\bequals\b|เท่ากับ)/i, operator: '==' },
   { pattern: /(?:<|\bbelow\b|\bless\s+than\b|\bunder\b|ต่ำกว่า|น้อยกว่า)/i, operator: '<' },
   { pattern: /(?:>|\babove\b|\bgreater\s+than\b|\bmore\s+than\b|\bexceed(?:s|ed|ing)?\b|\bover\b|สูงกว่า|มากกว่า|เกิน)/i, operator: '>' },
@@ -244,7 +307,10 @@ export function validatePromQL(query: string): PromQLValidation {
   const unquoted = stripStringLiterals(trimmed);
   const compact = unquoted.replace(/\s+/g, ' ').trim();
 
-  if (/\(\s*\)/.test(unquoted)) {
+  const hasBadEmptyParens = [...unquoted.matchAll(/([a-zA-Z_][a-zA-Z0-9_]*)?\s*\(\s*\)/g)].some(
+    (m) => !EMPTY_PARENS_ALLOWED.has((m[1] || '').toLowerCase())
+  );
+  if (hasBadEmptyParens) {
     diagnostics.push({
       level: 'error',
       message: 'Empty parentheses "()" are not valid in PromQL.',
@@ -272,7 +338,8 @@ export function validatePromQL(query: string): PromQLValidation {
     }
   }
 
-  const selectorMatches = trimmed.match(/\{[^}]*\}/g) || [];
+  const selectorMatches =
+    trimmed.match(/\{(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^}"'])*\}/g) || [];
   for (const sel of selectorMatches) {
     const inner = sel.slice(1, -1).trim();
     if (!inner) continue;
@@ -313,6 +380,17 @@ export function validatePromQL(query: string): PromQLValidation {
       level: 'error',
       message: 'Consecutive binary or comparison operators detected.',
     });
+  }
+
+  for (const fn of findMissingRanges(unquoted)) {
+    diagnostics.push({
+      level: 'error',
+      message: `${fn}() requires a range vector such as metric[5m].`,
+    });
+  }
+  const operandError = findOperandError(unquoted);
+  if (operandError) {
+    diagnostics.push({ level: 'error', message: operandError });
   }
 
   const functionsUsed: string[] = [];
@@ -371,30 +449,47 @@ function formatDecimal(num: number): string {
   return Number.isInteger(rounded) ? String(rounded) : String(rounded);
 }
 
+const COMPOUND_WINDOW_RE = /\b\d+h\d+m\b/gi;
+
+/** An explicit alert hold time ("for 10 minutes", "นาน 10 นาที"), distinct from the query window. */
+const HOLD_DURATION_RE =
+  /(?:\bfor\s+|(?:นาน|ติดต่อกัน)(?:เกิน)?\s*)(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|วินาที|นาที|ชั่วโมง|ชม\.?)(?![a-zA-Z])/i;
+
+function toPromDuration(value: string, unit: string): string {
+  const u = unit.toLowerCase();
+  if (u.startsWith('h') || u === 'ชั่วโมง' || u.startsWith('ชม')) return `${value}h`;
+  if (u.startsWith('s') || u === 'วินาที') return `${value}s`;
+  return `${value}m`;
+}
+
 /**
  * Removes English and Thai time-window phrases so "over 5m", "15 นาที",
  * "1 ชั่วโมง", and "ย้อนหลัง 30 นาที" are never mistaken for threshold values/operators.
  */
 function stripTimeWindows(input: string): string {
   return input
+    .replace(COMPOUND_WINDOW_RE, ' ')
     // English window phrases: "over 5m", "in last 15 minutes", "for 1h", "last 30s"
     .replace(
-      /\b(?:in|over|for|last|during|within)\s+(?:the\s+)?(?:last\s+)?\d+\s*(?:ms|millis|milliseconds?|s|sec|secs|seconds?|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b/gi,
+      /\b(?:in|over|for|last|during|within)\s+(?:the\s+)?(?:last\s+)?\d+\s*(?:ms|millis|milliseconds?|s|sec|secs|seconds?|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)\b/gi,
       ' '
     )
     // Thai window phrases with optional prefix: "ย้อนหลัง 30 นาที", "ในช่วง 1 ชั่วโมง", "15 นาที", "1 ชม."
     .replace(
-      /(?:ย้อนหลัง|ในช่วง|ภายใน|ใน)?\s*\d+\s*(?:วินาที|นาที|ชั่วโมง|ชม\.?|วัน)/gi,
+      /(?:ย้อนหลัง|ในช่วง|ภายใน|ใน)?\s*\d+\s*(?:วินาที|นาที|ชั่วโมง|ชม\.?|วัน|สัปดาห์)/gi,
       ' '
     )
     // Standalone English minute/hour/day window tokens (never bare "ms" or "s" which may be latency thresholds)
-    .replace(/\b\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b/gi, ' ');
+    .replace(/\b\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)\b/gi, ' ');
 }
 
 export function extractWindow(prompt: string, fallback = '5m'): string {
+  const compound = prompt.match(new RegExp(COMPOUND_WINDOW_RE.source, 'i'));
+  if (compound) return compound[0].toLowerCase();
+
   // Thai time windows: ย้อนหลัง 30 นาที, 15 นาที, 1 ชั่วโมง, 1 ชม., 30 วินาที, 2 วัน
   const thMatch = prompt.match(
-    /(?:ย้อนหลัง|ในช่วง|ภายใน|ใน)?\s*(\d+)\s*(วินาที|นาที|ชั่วโมง|ชม\.?|วัน)/i
+    /(?:ย้อนหลัง|ในช่วง|ภายใน|ใน)?\s*(\d+)\s*(วินาที|นาที|ชั่วโมง|ชม\.?|วัน|สัปดาห์)/i
   );
   if (thMatch) {
     const val = thMatch[1];
@@ -403,14 +498,16 @@ export function extractWindow(prompt: string, fallback = '5m'): string {
     if (unit === 'นาที') return `${val}m`;
     if (unit === 'ชั่วโมง' || unit.startsWith('ชม')) return `${val}h`;
     if (unit === 'วัน') return `${val}d`;
+    if (unit === 'สัปดาห์') return `${val}w`;
   }
 
   const enExplicit = prompt.match(
-    /\b(?:in|over|for|last|during|within)\s+(?:the\s+)?(?:last\s+)?(\d+)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|seconds?)\b/i
+    /\b(?:in|over|for|last|during|within)\s+(?:the\s+)?(?:last\s+)?(\d+)\s*(w|week|weeks|d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|seconds?)\b/i
   );
   if (enExplicit) {
     const val = enExplicit[1];
     const unitRaw = enExplicit[2].toLowerCase();
+    if (unitRaw.startsWith('w')) return `${val}w`;
     if (unitRaw.startsWith('d')) return `${val}d`;
     if (unitRaw.startsWith('h')) return `${val}h`;
     if (unitRaw.startsWith('s')) return `${val}s`;
@@ -418,11 +515,12 @@ export function extractWindow(prompt: string, fallback = '5m'): string {
   }
 
   const enStandalone = prompt.match(
-    /\b(\d+)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes)\b/i
+    /\b(\d+)\s*(w|week|weeks|d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes)\b/i
   );
   if (enStandalone) {
     const val = enStandalone[1];
     const unitRaw = enStandalone[2].toLowerCase();
+    if (unitRaw.startsWith('w')) return `${val}w`;
     if (unitRaw.startsWith('d')) return `${val}d`;
     if (unitRaw.startsWith('h')) return `${val}h`;
     return `${val}m`;
@@ -467,6 +565,8 @@ export function parseLatencyThresholdSeconds(
 }
 
 function detectOperator(cleanedPrompt: string): ComparisonOperator | undefined {
+  // Inequality is unsupported: never let "not equal" fall through to "==".
+  if (/!=|\bnot\s+equals?\b|ไม่เท่ากับ/i.test(cleanedPrompt)) return undefined;
   for (const rule of OPERATOR_RULES) {
     if (rule.pattern.test(cleanedPrompt)) {
       return rule.operator;
@@ -486,7 +586,7 @@ export function parseStructuredThreshold(
 ): ParsedThreshold {
   const cleaned = stripTimeWindows(prompt)
     .replace(/\b[1-5]xx\b/gi, ' ')
-    .replace(/\b(?:404|429|500|502|503|504)\b/g, ' ')
+    .replace(STATUS_CODE_RE, ' ')
     .replace(/\bp(?:50|90|95|99)\b/gi, ' ');
 
   const detectedOperator = detectOperator(cleaned);
@@ -496,7 +596,7 @@ export function parseStructuredThreshold(
 
   // Match number + optional unit (explicitly checking longest unit tokens first: Mbps/Mbits before MB/MiB/GB/GiB/B, ms/s, %, times/ครั้ง)
   const valueUnitRegex =
-    /(-?\d+(?:\.\d+)?)\s*(mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|b\b|millis\b|milliseconds?\b|ms\b|มิลลิวินาที|seconds?\b|secs?\b|sec\b|วินาที|s\b|%|percent\b|เปอร์เซ็นต์|times\b|ครั้ง)?/i;
+    /(-?\d+(?:\.\d+)?)\s*(gbps\b|gbits\b|kbps\b|bps\b|mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|b\b|millis\b|milliseconds?\b|ms\b|มิลลิวินาที|seconds?\b|secs?\b|sec\b|วินาที|s\b|%|percent\b|เปอร์เซ็นต์|times\b|ครั้ง)?/i;
 
   // Prefer value immediately following an operator phrase if present
   let candidateMatch: RegExpMatchArray | null = null;
@@ -515,7 +615,7 @@ export function parseStructuredThreshold(
   if (!candidateMatch) {
     // Otherwise look for a number with an explicit unit anywhere in the cleaned prompt
     const explicitUnitMatch = cleaned.match(
-      /(-?\d+(?:\.\d+)?)\s*(mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|millis\b|milliseconds?\b|ms\b|มิลลิวินาที|seconds?\b|secs?\b|sec\b|วินาที|s\b|%|percent\b|เปอร์เซ็นต์|times\b|ครั้ง)/i
+      /(-?\d+(?:\.\d+)?)\s*(gbps\b|gbits\b|kbps\b|bps\b|mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|millis\b|milliseconds?\b|ms\b|มิลลิวินาที|seconds?\b|secs?\b|sec\b|วินาที|s\b|%|percent\b|เปอร์เซ็นต์|times\b|ครั้ง)/i
     );
     if (explicitUnitMatch) {
       candidateMatch = explicitUnitMatch;
@@ -557,9 +657,10 @@ export function parseStructuredThreshold(
     const mult = BYTE_MULTIPLIERS[unitLower];
     value = rawNum * mult;
     displayValue = `${formatDecimal(rawNum)} ${rawUnit} (${value} bytes)`;
-  } else if (unitLower === 'mbps' || unitLower === 'mbits') {
+  } else if (unitLower in MBPS_MULTIPLIERS) {
     unit = 'mbps';
-    displayValue = `${formatDecimal(rawNum)} Mbps`;
+    value = rawNum * MBPS_MULTIPLIERS[unitLower];
+    displayValue = `${formatDecimal(value)} Mbps`;
   } else if (
     unitLower === 'ms' ||
     unitLower === 'millis' ||
@@ -657,6 +758,10 @@ function isMetricDiscoveryPrompt(lower: string): boolean {
   );
 }
 
+function hasStatusCode(text: string, family: '4' | '5'): boolean {
+  return (text.match(STATUS_CODE_RE) || []).some((code) => code.startsWith(family));
+}
+
 function detectDomain(lower: string) {
   const isMemory = /\b(mem|memory|ram|oom|heap)\b|(หน่วยความจำ|แรม)/i.test(lower);
   const isDisk = /\b(disk|storage|filesystem|nvme|volume)\b|(ดิสก์|พื้นที่)/i.test(lower);
@@ -689,12 +794,12 @@ function detectDomain(lower: string) {
         lower
       ),
     isK8sGeneral: /\b(k8s|kubernetes|pod|pods|deployment|container)\b/i.test(lower),
-    isHttp5xx: /\b(5xx|http\s*5\d\d|500|502|503|504|server\s*error|internal\s*error)\b/i.test(lower),
-    isHttp4xx: /\b(4xx|http\s*4\d\d|404|429|client\s*error|rate\s*limit)\b/i.test(lower),
+    isHttp5xx: hasStatusCode(lower, '5') || /\b(5xx|http\s*5\d\d|server\s*error|internal\s*error)\b/i.test(lower),
+    isHttp4xx: hasStatusCode(lower, '4') || /\b(4xx|http\s*4\d\d|client\s*error|rate\s*limit)\b/i.test(lower),
     isLatency: /(latency|p50|p95|p99|response\s*time|ความหน่วง|ช้า)/i.test(lower),
     isNetwork: /(network|traffic|bandwidth|throughput|เน็ตเวิร์ก|ทราฟฟิก)/i.test(lower),
     isAvailability:
-      /(uptime|availability|scrape\s*target|\bdown\b|target.*up|พร้อมใช้งาน|เซิร์ฟเวอร์ล่ม)/i.test(
+      /(uptime|availability|scrape\s*target|\bdown\b|target.*up|พร้อมใช้งาน|(?:เซิร์ฟเวอร์|เครื่อง|server|target|service|เซอร์วิส)\s*ล่ม)/i.test(
         lower
       ),
     isGenericErrorOnly:
@@ -708,7 +813,7 @@ function detectDomain(lower: string) {
 function hasExplicitThresholdOrAlertCue(prompt: string): boolean {
   const cleaned = stripTimeWindows(prompt)
     .replace(/\b[1-5]xx\b/gi, ' ')
-    .replace(/\b(?:404|429|500|502|503|504)\b/g, ' ')
+    .replace(STATUS_CODE_RE, ' ')
     .replace(/\bp(?:50|90|95|99)\b/gi, ' ');
 
   if (detectOperator(cleaned)) return true;
@@ -716,7 +821,7 @@ function hasExplicitThresholdOrAlertCue(prompt: string): boolean {
     return true;
   }
   if (
-    /\d+(?:\.\d+)?\s*(?:%|mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|ms\b|millis\b|milliseconds?\b|มิลลิวินาที|s\b|sec\b|secs\b|seconds?\b|วินาที|times\b|ครั้ง)/i.test(
+    /\d+(?:\.\d+)?\s*(?:%|gbps\b|gbits\b|kbps\b|bps\b|mbps\b|mbits\b|tib\b|tb\b|gib\b|gb\b|mib\b|mb\b|kib\b|kb\b|bytes?\b|ms\b|millis\b|milliseconds?\b|มิลลิวินาที|s\b|sec\b|secs\b|seconds?\b|วินาที|times\b|ครั้ง)/i.test(
       cleaned
     )
   ) {
@@ -772,7 +877,7 @@ export function classifyPromQLIntent(prompt: string): PromQLIntent {
     d.isCrashLoop ||
     d.isPodReadiness ||
     (d.isPodStatus && /(pending|failed|unknown|ล่ม)/i.test(lower)) ||
-    (d.isAvailability && /\b(down|unreachable|ล่ม)\b/i.test(lower)) ||
+    (d.isAvailability && /\b(?:down|unreachable)\b|ล่ม/i.test(lower)) ||
     hasExplicitThresholdOrAlertCue(prompt)
   ) {
     return 'alert_threshold';
@@ -796,11 +901,21 @@ export function generatePromQLFromPrompt(
   prompt: string,
   idSeed = 'q'
 ): PromQLAssistantResponse {
-  const trimmed = prompt.trim();
+  const original = prompt.trim();
+  const intent = classifyPromQLIntent(original);
+  const hold = intent === 'alert_threshold' ? original.match(HOLD_DURATION_RE) : null;
+  // The hold time becomes "for:" and must not leak into the rate window.
+  const trimmed = hold ? original.replace(hold[0], ' ').trim() : original;
   const lower = trimmed.toLowerCase();
   const windowStr = extractWindow(trimmed, '5m');
   const d = detectDomain(lower);
-  const intent = classifyPromQLIntent(trimmed);
+
+  if (/\d+\s*(?:months?\b|years?\b|เดือน|ปี)/i.test(original)) {
+    return unsupportedResult(
+      original,
+      'Month and year windows are not supported. Please use seconds, minutes, hours, days, or weeks.'
+    );
+  }
 
   if (intent === 'unsupported') {
     const isAmbiguousError = d.isGenericErrorOnly && !d.isHttp5xx && !d.isHttp4xx;
@@ -1159,13 +1274,15 @@ export function generatePromQLFromPrompt(
     supported: true,
     intent,
     id: `${idSeed}-${Math.abs(hashString(prompt + query)).toString(36)}`,
-    prompt: trimmed,
+    prompt: original,
     title,
     category,
     query,
     explanation,
     recommendedUnit,
-    alertSuggestion,
+    alertSuggestion: hold
+      ? alertSuggestion.replace(/^for: \w+/, `for: ${toPromDuration(hold[1], hold[2])}`)
+      : alertSuggestion,
     parsedThreshold,
     validation: validatePromQL(query),
     createdAt: new Date().toISOString().slice(11, 19) + ' UTC',

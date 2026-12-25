@@ -8,7 +8,7 @@ const FORBIDDEN_SECRET_KEY_RE =
   /(?:api[_-]?key|secret|password|passwd|credential|authorization|bearer|private[_-]?key|access[_-]?key|refresh[_-]?token|auth[_-]?token|session[_-]?token|gemini[_-]?key|grafana[_-]?token|prometheus[_-]?token|cookie)/i;
 
 const SECRET_VALUE_RE =
-  /(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|glsa_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+  /(?:AIza[0-9A-Za-z_-]{20,}|\bsk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|glsa_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
 
 export const SimulationScenarioSchema = z.enum([
   'normal',
@@ -192,6 +192,36 @@ export function getDefaultDemoState(): PersistedDemoState {
   };
 }
 
+/** Recovers the dashboard field by field so one blank input never discards custom panels. */
+function recoverDashboardConfig(raw: unknown, warnings: string[]): PersistedDemoState['dashboardConfig'] {
+  if (raw === undefined) return DEFAULT_DASHBOARD_CONFIG;
+  const full = GrafanaDashboardConfigSchema.safeParse(raw);
+  if (full.success) return full.data;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    warnings.push('Invalid dashboardConfig recovered to defaults.');
+    return DEFAULT_DASHBOARD_CONFIG;
+  }
+
+  const source = raw as Record<string, unknown>;
+  const result: Record<string, unknown> = { ...DEFAULT_DASHBOARD_CONFIG };
+  for (const [key, schema] of Object.entries(GrafanaDashboardConfigSchema.shape)) {
+    if (key === 'panels') continue;
+    const field = schema.safeParse(source[key]);
+    if (field.success) result[key] = field.data;
+    else warnings.push(`Invalid dashboard ${key} recovered to default.`);
+  }
+  if (Array.isArray(source.panels)) {
+    const panels = source.panels
+      .map((p) => GrafanaPanelConfigSchema.safeParse(p))
+      .flatMap((r) => (r.success ? [r.data] : []));
+    if (panels.length !== source.panels.length) warnings.push('Dropped one or more malformed panels.');
+    result.panels = panels.slice(0, 50);
+  } else {
+    warnings.push('Invalid dashboard panels recovered to defaults.');
+  }
+  return result as unknown as PersistedDemoState['dashboardConfig'];
+}
+
 /**
  * Safely parses localStorage demo state with strict Zod validation.
  * Recovers valid slices from partial/corrupted payloads and returns warnings.
@@ -245,10 +275,7 @@ export function parsePersistedDemoState(raw: unknown): {
     warnings.push('Invalid savedQueries recovered to empty list.');
   }
 
-  const dashboardParsed = GrafanaDashboardConfigSchema.safeParse(obj.dashboardConfig);
-  if (!dashboardParsed.success && obj.dashboardConfig !== undefined) {
-    warnings.push('Invalid dashboardConfig recovered to defaults.');
-  }
+  const dashboardConfig = recoverDashboardConfig(obj.dashboardConfig, warnings);
 
   let alertRules = defaults.alertRules;
   if (Array.isArray(obj.alertRules)) {
@@ -277,7 +304,7 @@ export function parsePersistedDemoState(raw: unknown): {
       scenario: scenario.success ? scenario.data : defaults.scenario,
       timeRange: timeRange.success ? timeRange.data : defaults.timeRange,
       savedQueries,
-      dashboardConfig: dashboardParsed.success ? dashboardParsed.data : defaults.dashboardConfig,
+      dashboardConfig,
       alertRules,
       completedIncidentActions: actionsParsed.success ? actionsParsed.data : {},
     },

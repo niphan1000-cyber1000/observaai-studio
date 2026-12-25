@@ -1,3 +1,4 @@
+import { findForbiddenSecrets } from './schemas';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import YAML from 'yaml';
@@ -407,4 +408,73 @@ test('localStorage persistence, Markdown report, and simulated assistant work en
   const snap = generateSimulationSnapshot('api_outage', '1h', 0);
   assert.match(buildIncidentMarkdownReport(snap.incidents[0], 'API Outage'), /Simulated Analysis Notice/);
   assert.match(generateAssistantReply('What alerts are firing?', snap).content, /HighHttp5xxErrorRate/);
+});
+
+test('regression: negated comparisons keep their direction', () => {
+  for (const [prompt, op] of [
+    ['CPU not above 80%', '<='],
+    ['CPU not more than 80%', '<='],
+    ['CPU not below 20%', '>='],
+    ['CPU ไม่ต่ำกว่า 20%', '>='],
+    ['CPU ไม่มากกว่า 80%', '<='],
+  ]) {
+    assert.equal(parseStructuredThreshold(prompt, ['percent']).operator, op, prompt);
+  }
+  assert.equal(parseStructuredThreshold('CPU not equal to 80%', ['percent']).status, 'invalid');
+});
+
+test('regression: network units are converted to Mbps', () => {
+  assert.equal(parseStructuredThreshold('network over 1 Gbps', ['mbps']).value, 1000);
+  assert.equal(parseStructuredThreshold('network over 500 Kbps', ['mbps']).value, 0.5);
+});
+
+test('regression: hyphenated words are not treated as API keys', () => {
+  assert.deepEqual(findForbiddenSecrets('https://x.example/disk-usage-above-threshold-production'), []);
+  assert.equal(findForbiddenSecrets('sk-abcdefghijklmnopqrstuvwx').length, 1);
+});
+
+test('regression: a blank dashboard title keeps custom panels', () => {
+  const state = structuredClone(getDefaultDemoState());
+  state.dashboardConfig.title = '';
+  state.dashboardConfig.panels[0].title = 'My panel';
+  const restored = parsePersistedDemoState(state).state.dashboardConfig;
+  assert.equal(restored.panels[0].title, 'My panel');
+  assert.ok(restored.title);
+});
+
+test('regression: client PromQL checks match promtool on known cases', () => {
+  for (const q of [
+    'time() - node_boot_time_seconds > 3600',
+    'up{job="a}b"} == 0',
+    'rate(http_requests_total[1h30m])',
+    'max_over_time(rate(x_total[5m])[30m:])',
+    'vector(1) and on() up == 0',
+    'up offset 5m > bool 1',
+    'sum without (cpu) (rate(node_cpu_seconds_total[5m]))',
+  ]) {
+    assert.equal(validatePromQL(q).valid, true, q);
+  }
+  for (const q of ['rate(up)', 'foo bar', 'sum(up) by', 'up{a="b"} up']) {
+    assert.equal(validatePromQL(q).valid, false, q);
+  }
+});
+
+test('regression: Thai down phrases, long windows, and hold durations', () => {
+  const run = (p: string) => generatePromQLFromPrompt(p) as any;
+  assert.equal(run('แสดงเซิร์ฟเวอร์ล่ม').query, 'up == 0');
+  assert.equal(run('target ล่ม').query, 'up == 0');
+  assert.match(run('Show CPU usage for the last 2 weeks').query, /\[2w\]/);
+  assert.equal(run('Show CPU usage over the last 3 months').supported, false);
+  const held = run('แจ้งเตือนเมื่อ CPU สูงเกิน 90% นาน 10 นาที');
+  assert.match(held.query, /\[5m\]/);
+  assert.match(held.alertSuggestion, /^for: 10m/);
+});
+
+test('regression: a threshold of 500 is not read as HTTP 500', () => {
+  const net = generatePromQLFromPrompt('network over 500 Mbps') as any;
+  assert.match(net.query, /node_network_receive_bytes_total[\s\S]*> 500$/);
+  const lat = generatePromQLFromPrompt('API latency above 500 ms') as any;
+  assert.match(lat.query, /> 0\.5$/);
+  const http = generatePromQLFromPrompt('Show HTTP 500 errors') as any;
+  assert.match(http.query, /5\.\./);
 });

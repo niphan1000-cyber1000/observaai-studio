@@ -356,7 +356,7 @@ export function generateSimulationSnapshot(
 
   const nodes: KubernetesNode[] = [
     {
-      name: 'aks-pool-core-01',
+      name: 'eks-pool-core-01',
       zone: 'ap-southeast-1a',
       instanceType: 'c6i.8xlarge',
       status: scenario === 'memory_leak' ? 'MemoryPressure' : 'Ready',
@@ -367,7 +367,7 @@ export function generateSimulationSnapshot(
       kubeletVersion: 'v1.30.4',
     },
     {
-      name: 'aks-pool-core-02',
+      name: 'eks-pool-core-02',
       zone: 'ap-southeast-1b',
       instanceType: 'c6i.8xlarge',
       status: 'Ready',
@@ -378,7 +378,7 @@ export function generateSimulationSnapshot(
       kubeletVersion: 'v1.30.4',
     },
     {
-      name: 'aks-pool-data-01',
+      name: 'eks-pool-data-01',
       zone: 'us-east-1a',
       instanceType: 'm6i.4xlarge',
       status: 'Ready',
@@ -389,7 +389,7 @@ export function generateSimulationSnapshot(
       kubeletVersion: 'v1.30.4',
     },
     {
-      name: 'aks-pool-edge-01',
+      name: 'eks-pool-edge-01',
       zone: 'eu-west-1a',
       instanceType: 'c6i.4xlarge',
       status: scenario === 'api_outage' ? 'NotReady' : 'Ready',
@@ -405,7 +405,7 @@ export function generateSimulationSnapshot(
     {
       name: 'api-gateway-7d9c4b8f-x2k9p',
       namespace: 'ingress',
-      node: 'aks-pool-core-01',
+      node: 'eks-pool-core-01',
       phase: scenario === 'api_outage' ? 'CrashLoopBackOff' : 'Running',
       ready: scenario === 'api_outage' ? '0/1' : '1/1',
       restarts: scenario === 'api_outage' ? 14 : 0,
@@ -417,7 +417,7 @@ export function generateSimulationSnapshot(
     {
       name: 'api-gateway-7d9c4b8f-m8q1r',
       namespace: 'ingress',
-      node: 'aks-pool-core-02',
+      node: 'eks-pool-core-02',
       phase: 'Running',
       ready: '1/1',
       restarts: scenario === 'api_outage' ? 5 : 0,
@@ -429,7 +429,7 @@ export function generateSimulationSnapshot(
     {
       name: 'checkout-service-65fb8-z9j4l',
       namespace: 'payments',
-      node: 'aks-pool-core-01',
+      node: 'eks-pool-core-01',
       phase: scenario === 'memory_leak' ? 'CrashLoopBackOff' : 'Running',
       ready: scenario === 'memory_leak' ? '0/1' : '1/1',
       restarts: scenario === 'memory_leak' ? 11 : 1,
@@ -441,7 +441,7 @@ export function generateSimulationSnapshot(
     {
       name: 'checkout-service-65fb8-p4t2w',
       namespace: 'payments',
-      node: 'aks-pool-core-02',
+      node: 'eks-pool-core-02',
       phase: 'Running',
       ready: '1/1',
       restarts: scenario === 'memory_leak' ? 4 : 0,
@@ -453,7 +453,7 @@ export function generateSimulationSnapshot(
     {
       name: 'payment-adapter-84c2d-h7n3s',
       namespace: 'payments',
-      node: 'aks-pool-edge-01',
+      node: 'eks-pool-edge-01',
       phase: scenario === 'api_outage' ? 'Pending' : 'Running',
       ready: scenario === 'api_outage' ? '0/1' : '1/1',
       restarts: scenario === 'api_outage' ? 8 : 0,
@@ -465,7 +465,7 @@ export function generateSimulationSnapshot(
     {
       name: 'batch-reconciler-59d1a-r2v8c',
       namespace: 'production',
-      node: 'aks-pool-core-01',
+      node: 'eks-pool-core-01',
       phase: 'Running',
       ready: '1/1',
       restarts: scenario === 'cpu_spike' ? 3 : 0,
@@ -477,7 +477,7 @@ export function generateSimulationSnapshot(
     {
       name: 'auth-service-92b7f-k1m6y',
       namespace: 'production',
-      node: 'aks-pool-data-01',
+      node: 'eks-pool-data-01',
       phase: 'Running',
       ready: '1/1',
       restarts: 0,
@@ -489,7 +489,7 @@ export function generateSimulationSnapshot(
     {
       name: 'orders-worker-7c34e-w5b9d',
       namespace: 'production',
-      node: 'aks-pool-data-01',
+      node: 'eks-pool-data-01',
       phase: 'Running',
       ready: '1/1',
       restarts: 0,
@@ -501,7 +501,7 @@ export function generateSimulationSnapshot(
     {
       name: 'prometheus-server-0',
       namespace: 'observability',
-      node: 'aks-pool-data-01',
+      node: 'eks-pool-data-01',
       phase: 'Running',
       ready: '2/2',
       restarts: 0,
@@ -513,7 +513,7 @@ export function generateSimulationSnapshot(
     {
       name: 'grafana-7b9d4c-j6f2x',
       namespace: 'observability',
-      node: 'aks-pool-data-01',
+      node: 'eks-pool-data-01',
       phase: 'Running',
       ready: '1/1',
       restarts: 0,
@@ -525,7 +525,7 @@ export function generateSimulationSnapshot(
     {
       name: 'alertmanager-main-0',
       namespace: 'observability',
-      node: 'aks-pool-core-02',
+      node: 'eks-pool-core-02',
       phase: 'Running',
       ready: '1/1',
       restarts: 0,
@@ -537,7 +537,7 @@ export function generateSimulationSnapshot(
     {
       name: 'notification-relay-3f81c-q9z4n',
       namespace: 'platform',
-      node: 'aks-pool-edge-01',
+      node: 'eks-pool-edge-01',
       phase: 'Running',
       ready: '1/1',
       restarts: 0,
@@ -682,7 +682,7 @@ export function generateSimulationSnapshot(
         name: 'KubeNodeMemoryPressure',
         severity: 'warning',
         source: 'Prometheus / node_exporter',
-        target: 'aks-pool-core-01',
+        target: 'eks-pool-core-01',
         value: '94%',
         threshold: '> 85%',
         startedAt: '14:04 UTC',
@@ -724,7 +724,7 @@ export function generateSimulationSnapshot(
         name: 'KubeNodeNotReady',
         severity: 'warning',
         source: 'Prometheus / kube-state-metrics',
-        target: 'aks-pool-edge-01',
+        target: 'eks-pool-edge-01',
         value: 'NotReady',
         threshold: 'Ready == 1',
         startedAt: '14:22 UTC',
@@ -782,11 +782,11 @@ export function generateSimulationSnapshot(
           : 'No customer-facing impact. Storage projection crosses 85% in ~19 days.',
       rootCauseHypothesis:
         scenario === 'cpu_spike'
-          ? 'Simulated AI correlation links a 4.8x CPU spike in `batch-reconciler-59d1a-r2v8c` (missing CPU affinity isolation) to noisy-neighbor starvation on `aks-pool-core-01`, pushing `prod-api-01` load average above core capacity.'
+          ? 'Simulated AI correlation links a 4.8x CPU spike in `batch-reconciler-59d1a-r2v8c` (missing CPU affinity isolation) to noisy-neighbor starvation on `eks-pool-core-01`, pushing `prod-api-01` load average above core capacity.'
           : scenario === 'memory_leak'
           ? 'Simulated AI correlation shows monotonic heap RSS growth inside `checkout-service:4.8.0` (+92 MiB/min) following the 13:45 UTC deployment. Unreleased HTTP keep-alive buffers exhaust the 4 GiB container limit and trigger OOMKills.'
           : scenario === 'api_outage'
-          ? 'Simulated AI correlation isolates `payment-adapter` outbound TLS timeouts to upstream gateway latency >3s. Retries amplified inbound concurrency 6x, exhausting ingress worker connections and marking `aks-pool-edge-01` NotReady.'
+          ? 'Simulated AI correlation isolates `payment-adapter` outbound TLS timeouts to upstream gateway latency >3s. Retries amplified inbound concurrency 6x, exhausting ingress worker connections and marking `eks-pool-edge-01` NotReady.'
           : 'Simulated AI trend analysis confirms WAL segment retention grew 4.2% week-over-week after analytics replica lag briefly increased during backup snapshot creation.',
       confidencePercent: scenario === 'normal' ? 89 : 92,
       correlatedSignals:
@@ -835,7 +835,7 @@ export function generateSimulationSnapshot(
           : scenario === 'api_outage'
           ? [
               'Enable circuit breaker on `payment-adapter` to fail fast after 800ms upstream timeout.',
-              'Shift traffic away from `aks-pool-edge-01` until kubelet health stabilizes.',
+              'Shift traffic away from `eks-pool-edge-01` until kubelet health stabilizes.',
               'Cap retry attempts to 1 with jittered exponential backoff to stop amplification.',
               'Notify external payment provider liaison and post status page advisory.',
             ]
@@ -874,7 +874,7 @@ export function generateSimulationSnapshot(
         {
           time: '14:14',
           actor: 'Telemetry Correlator',
-          detail: 'Grouped related pod restart, latency, and node pressure metrics into single incident.',
+          detail: 'Grouped related telemetry signals into a single incident.',
           kind: 'metric',
         },
         {
