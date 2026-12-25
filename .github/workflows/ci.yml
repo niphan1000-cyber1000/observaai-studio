@@ -81,6 +81,12 @@ jobs:
           REQUIRE_GRAFANA: "true"
         run: npm run test:grafana -- --require-grafana
 
+      - name: Dump test container logs on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose.grafana-test.yml ps || true
+          docker compose -f docker-compose.grafana-test.yml logs --no-color || true
+
       - name: Tear down test containers
         if: always()
         run: docker compose -f docker-compose.grafana-test.yml down -v

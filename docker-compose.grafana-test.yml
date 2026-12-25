@@ -17,10 +17,17 @@ services:
     volumes:
       - ./tests/fixtures/prometheus/mock-exporter.mjs:/app/mock-exporter.mjs:ro
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:9105/healthz || exit 1"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:9105/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 2s
-      timeout: 2s
-      retries: 10
+      timeout: 3s
+      retries: 15
+      start_period: 2s
 
   prometheus:
     image: prom/prometheus:v3.17.0
@@ -33,7 +40,7 @@ services:
     ports:
       - "9090:9090"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/-/healthy || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/healthy || exit 1"]
       interval: 3s
       timeout: 3s
       retries: 12
@@ -52,7 +59,7 @@ services:
     ports:
       - "3001:3000"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
       interval: 3s
       timeout: 3s
       retries: 12
