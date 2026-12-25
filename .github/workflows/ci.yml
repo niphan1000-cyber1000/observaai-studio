@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Quality, promtool & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Install pinned promtool (Prometheus v3.17.0)
+        run: bash scripts/install-promtool.sh /usr/local/bin
+
+      - name: Validate exports & authoritative promtool rules
+        env:
+          REQUIRE_PROMTOOL: "true"
+        run: npm run validate:exports:ci
+
+      - name: Build static bundle
+        env:
+          VITE_BASE_PATH: "./"
+        run: npm run build
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: observaai-dist
+          path: ./dist
+          retention-days: 7
+
+  grafana-integration:
+    name: Grafana Import Integration (Docker)
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start Prometheus v3.17.0 and Grafana 13.4.1
+        run: docker compose -f docker-compose.grafana-test.yml up -d --wait
+
+      - name: Validate live Grafana dashboard API import
+        env:
+          GRAFANA_URL: "http://127.0.0.1:3001"
+          PROMETHEUS_URL: "http://prometheus:9090"
+          REQUIRE_GRAFANA: "true"
+        run: npm run test:grafana -- --require-grafana
+
+      - name: Tear down test containers
+        if: always()
+        run: docker compose -f docker-compose.grafana-test.yml down -v

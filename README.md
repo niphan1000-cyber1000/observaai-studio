@@ -44,22 +44,42 @@ npm run dev
 # Run unit tests
 npm test
 
-# Validate generated YAML alert rules and Grafana dashboard JSON
+# Validate generated YAML alert rules and Grafana dashboard JSON (structural + promtool if installed)
 npm run validate:exports
+
+# Strict CI export validation (fails if promtool is missing; also verifies negative invalid fixtures)
+bash scripts/install-promtool.sh /usr/local/bin
+npm run validate:exports:ci
+
+# Live Grafana API dashboard import integration test (requires Docker)
+docker compose -f docker-compose.grafana-test.yml up -d --wait
+GRAFANA_URL=http://127.0.0.1:3001 PROMETHEUS_URL=http://prometheus:9090 npm run test:grafana -- --require-grafana
+docker compose -f docker-compose.grafana-test.yml down -v
 
 # Type-check and build production bundle
 npm run lint && npm run build
 ```
 
+### Pinned Validation Versions
+
+| Tool | Pinned Version | Validation Scope |
+| --- | --- | --- |
+| Prometheus / `promtool` | `v3.17.0` | Authoritative alert rule & PromQL validation (`promtool check rules`) |
+| Grafana OSS | `13.4.1` | Live API import test (`POST /api/dashboards/import`), datasource refs, variables, units, thresholds, gridPos |
+
 ---
 
-## GitHub Pages Deployment
+## GitHub Pages Deployment & CI/CD
 
 The project is pre-configured for GitHub Pages subpath hosting:
 
 - `vite.config.ts` uses `base: process.env.VITE_BASE_PATH || './'`
 - Client navigation uses URL hash state (`#overview`, `#promql`, `#export`, etc.) to prevent 404 errors on refresh
-- Automated workflow is included at `.github/workflows/deploy-pages.yml`
+- Workflows are separated into:
+  - `.github/workflows/ci.yml` — `npm ci`, type-check, unit tests, pinned `promtool` rule validation (including negative invalid PromQL fixtures), static build, and Docker-based Grafana API import test
+  - `.github/workflows/security.yml` — `npm audit --audit-level=high` and Gitleaks secret scanning
+  - `.github/workflows/deploy-pages.yml` — calls `ci.yml` first and deploys `dist/` only after all required checks succeed
+  - `.github/dependabot.yml` — weekly automated `npm` and `github-actions` updates
 
 To publish:
 1. Push this repository to GitHub on the `main` branch.

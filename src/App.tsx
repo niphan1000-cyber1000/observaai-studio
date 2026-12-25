@@ -3,6 +3,7 @@ import type {
   AlertRuleConfig,
   GrafanaDashboardConfig,
   NavSection,
+  PersistedDemoState,
   PromQLGenerationResult,
   SimulationScenario,
   TimeRange,
@@ -11,7 +12,7 @@ import { SCENARIO_META, generateSimulationSnapshot } from './utils/simulation';
 import {
   clearDemoState,
   getDefaultDemoState,
-  loadDemoState,
+  loadDemoStateWithWarnings,
   saveDemoState,
 } from './utils/storage';
 import { NAV_ITEMS, Sidebar } from './components/layout/Sidebar';
@@ -54,7 +55,9 @@ function DashboardLoadingSkeleton() {
 }
 
 export default function App() {
-  const initialState = useMemo(() => loadDemoState(), []);
+  const initialLoaded = useMemo(() => loadDemoStateWithWarnings(), []);
+  const initialState = initialLoaded.state;
+  const [storageWarnings, setStorageWarnings] = useState<string[]>(initialLoaded.warnings);
 
   const [activeSection, setActiveSection] = useState<NavSection>(() => readSectionFromHash());
   const [scenario, setScenario] = useState<SimulationScenario>(initialState.scenario);
@@ -171,8 +174,41 @@ export default function App() {
     setAlertRules(defaults.alertRules);
     setDashboardConfig(defaults.dashboardConfig);
     setCompletedIncidentActions(defaults.completedIncidentActions);
+    setStorageWarnings([]);
     setTick(0);
     announce('All local demo data and saved artifacts have been reset to defaults.');
+  };
+
+  const currentDemoState = useMemo<PersistedDemoState>(
+    () => ({
+      version: 1,
+      scenario,
+      timeRange,
+      savedQueries,
+      dashboardConfig,
+      alertRules,
+      completedIncidentActions,
+    }),
+    [
+      scenario,
+      timeRange,
+      savedQueries,
+      dashboardConfig,
+      alertRules,
+      completedIncidentActions,
+    ]
+  );
+
+  const handleImportDemoState = (imported: PersistedDemoState) => {
+    setScenario(imported.scenario);
+    setTimeRange(imported.timeRange);
+    setSavedQueries(imported.savedQueries);
+    setAlertRules(imported.alertRules);
+    setDashboardConfig(imported.dashboardConfig);
+    setCompletedIncidentActions(imported.completedIncidentActions);
+    setStorageWarnings([]);
+    setTick(0);
+    announce('Imported project configuration validated and applied.');
   };
 
   return (
@@ -268,9 +304,12 @@ export default function App() {
                 )}
                 {activeSection === 'settings' && (
                   <SettingsView
+                    currentDemoState={currentDemoState}
+                    storageWarnings={storageWarnings}
                     savedQueriesCount={savedQueries.length}
                     alertRulesCount={alertRules.length}
                     panelCount={dashboardConfig.panels.length}
+                    onImportDemoState={handleImportDemoState}
                     onResetDemoData={handleResetDemoData}
                   />
                 )}

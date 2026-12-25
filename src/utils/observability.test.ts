@@ -4,6 +4,7 @@ import YAML from 'yaml';
 import { generateSimulationSnapshot } from './simulation';
 import {
   SUPPORTED_QUERY_CATEGORIES,
+  classifyPromQLIntent,
   generatePromQLFromPrompt,
   parseLatencyThresholdSeconds,
   validatePromQL,
@@ -18,7 +19,19 @@ import {
   validatePrometheusAlertYaml,
 } from './generators';
 import { DEFAULT_ALERT_RULES, DEFAULT_DASHBOARD_CONFIG, DEFAULT_GRAFANA_PANELS } from './defaults';
-import { clearDemoState, getDefaultDemoState, loadDemoState, saveDemoState, STORAGE_KEY } from './storage';
+import {
+  clearDemoState,
+  getDefaultDemoState,
+  loadDemoState,
+  loadDemoStateWithWarnings,
+  saveDemoState,
+  STORAGE_KEY,
+} from './storage';
+import {
+  buildProjectExportJson,
+  parsePersistedDemoState,
+  validateAndParseProjectImport,
+} from './schemas';
 
 test('simulation scenarios reflect realistic metric deltas', () => {
   const normal = generateSimulationSnapshot('normal', '1h', 0);
@@ -58,7 +71,10 @@ test('latency threshold parsing distinguishes ms and s explicitly without heuris
 
   const gen20 = generatePromQLFromPrompt('API p99 latency above 20ms');
   assert.equal(gen20.supported, true);
-  if (gen20.supported) assert.match(gen20.query, /> 0\.02$/);
+  if (gen20.supported) {
+    assert.equal(gen20.intent, 'alert_threshold');
+    assert.match(gen20.query, /> 0\.02$/);
+  }
 
   const gen500 = generatePromQLFromPrompt('API p95 latency above 500ms');
   assert.equal(gen500.supported, true);
@@ -76,10 +92,107 @@ test('latency threshold parsing distinguishes ms and s explicitly without heuris
   if (gen2s.supported) assert.match(gen2s.query, /> 2$/);
 });
 
-test('PromQL generator handles Thai and English prompts and Kubernetes expressions', () => {
+test('PromQL intent detection separates visualization, alert_threshold, metric_discovery, and unsupported', () => {
+  // Visualization queries must NOT inject automatic thresholds
+  assert.equal(classifyPromQLIntent('Show CPU usage over 5m'), 'visualization');
+  const cpuViz = generatePromQLFromPrompt('Show CPU usage over 5m');
+  assert.equal(cpuViz.supported, true);
+  if (cpuViz.supported) {
+    assert.equal(cpuViz.intent, 'visualization');
+    assert.doesNotMatch(cpuViz.query, />/);
+  }
+
+  const ramThViz = generatePromQLFromPrompt('แสดงการใช้งาน RAM');
+  assert.equal(ramThViz.supported, true);
+  if (ramThViz.supported) {
+    assert.equal(ramThViz.intent, 'visualization');
+    assert.doesNotMatch(ramThViz.query, />/);
+  }
+
+  const latViz = generatePromQLFromPrompt('Show API p95 latency over 10m');
+  assert.equal(latViz.supported, true);
+  if (latViz.supported) {
+    assert.equal(latViz.intent, 'visualization');
+    assert.doesNotMatch(latViz.query, />/);
+  }
+
+  const err5xxViz = generatePromQLFromPrompt('Show HTTP 5xx error rate over 5m');
+  assert.equal(err5xxViz.supported, true);
+  if (err5xxViz.supported) {
+    assert.equal(err5xxViz.intent, 'visualization');
+    assert.match(err5xxViz.query, /status=~"5\.\."/);
+    assert.doesNotMatch(err5xxViz.query, />/);
+  }
+
+  const err4xxViz = generatePromQLFromPrompt('Show HTTP 4xx error rate over 10m');
+  assert.equal(err4xxViz.supported, true);
+  if (err4xxViz.supported) {
+    assert.equal(err4xxViz.intent, 'visualization');
+    assert.match(err4xxViz.query, /status=~"4\.\."/);
+    assert.doesNotMatch(err4xxViz.query, />/);
+  }
+
+  const podRestartViz = generatePromQLFromPrompt('Show Kubernetes pod restarts in 15m');
+  assert.equal(podRestartViz.supported, true);
+  if (podRestartViz.supported) {
+    assert.equal(podRestartViz.intent, 'visualization');
+    assert.doesNotMatch(podRestartViz.query, />/);
+  }
+
+  // Alert threshold queries DO include thresholds
+  const ramThAlert = generatePromQLFromPrompt('แสดง Server ที่ใช้ RAM เกิน 90%');
+  assert.equal(ramThAlert.supported, true);
+  if (ramThAlert.supported) {
+    assert.equal(ramThAlert.intent, 'alert_threshold');
+    assert.match(ramThAlert.query, /> 90$/);
+  }
+
+  // Metric discovery queries
+  const discK8s = generatePromQLFromPrompt('What Kubernetes pod metrics exist?');
+  assert.equal(discK8s.supported, true);
+  if (discK8s.supported) {
+    assert.equal(discK8s.intent, 'metric_discovery');
+    assert.match(discK8s.query, /count by \(__name__\)/);
+    assert.match(discK8s.query, /kube_pod_/);
+  }
+
+  const discCpuTh = generatePromQLFromPrompt('มี metric อะไรสำหรับ CPU บ้าง');
+  assert.equal(discCpuTh.supported, true);
+  if (discCpuTh.supported) {
+    assert.equal(discCpuTh.intent, 'metric_discovery');
+    assert.match(discCpuTh.query, /node_cpu_/);
+  }
+});
+
+test('generic ambiguous error prompts are never mapped to HTTP 5xx or CPU', () => {
+  const ambiguousPrompts = [
+    'Show errors',
+    'Why is there an error?',
+    'System failed',
+    'เกิดข้อผิดพลาด',
+    'มีปัญหาในระบบ',
+    'What is the weather tomorrow?',
+    'Write a poem about cats',
+    'วิธีทำต้มยำกุ้ง',
+  ];
+
+  for (const prompt of ambiguousPrompts) {
+    const res = generatePromQLFromPrompt(prompt);
+    assert.equal(res.supported, false, `Expected "${prompt}" to be unsupported`);
+    assert.equal(res.intent, 'unsupported');
+    if (!res.supported) {
+      assert.ok(res.reason.length > 0);
+      assert.equal(res.supportedCategories.length, SUPPORTED_QUERY_CATEGORIES.length);
+      assert.ok(res.suggestedPrompts.length > 0);
+    }
+  }
+});
+
+test('PromQL generator handles Thai and English prompts and Kubernetes alert expressions', () => {
   const thCpu = generatePromQLFromPrompt('แสดง Server ที่ใช้ CPU เกิน 80%');
   assert.equal(thCpu.supported, true);
   if (thCpu.supported) {
+    assert.equal(thCpu.intent, 'alert_threshold');
     assert.match(thCpu.query, /node_cpu_seconds_total/);
     assert.match(thCpu.query, /> 80/);
     assert.equal(thCpu.validation.valid, true);
@@ -92,6 +205,7 @@ test('PromQL generator handles Thai and English prompts and Kubernetes expressio
   const enErr = generatePromQLFromPrompt('HTTP 5xx error rate > 3% in 10m');
   assert.equal(enErr.supported, true);
   if (enErr.supported) {
+    assert.equal(enErr.intent, 'alert_threshold');
     assert.match(enErr.query, /status=~"5\.\."/);
     assert.match(enErr.query, /\[10m\]/);
     assert.match(enErr.query, /> 3/);
@@ -101,6 +215,7 @@ test('PromQL generator handles Thai and English prompts and Kubernetes expressio
   const k8sRestart = generatePromQLFromPrompt('Kubernetes pods restarting more than 5 times');
   assert.equal(k8sRestart.supported, true);
   if (k8sRestart.supported) {
+    assert.equal(k8sRestart.intent, 'alert_threshold');
     assert.match(k8sRestart.query, /sum by \(namespace, pod, container\)/);
     assert.match(k8sRestart.query, /kube_pod_container_status_restarts_total/);
     assert.match(k8sRestart.query, /> 5/);
@@ -110,13 +225,18 @@ test('PromQL generator handles Thai and English prompts and Kubernetes expressio
   const k8sCrashLoop = generatePromQLFromPrompt('Show pods in CrashLoopBackOff');
   assert.equal(k8sCrashLoop.supported, true);
   if (k8sCrashLoop.supported) {
-    assert.match(k8sCrashLoop.query, /kube_pod_container_status_waiting_reason\{reason="CrashLoopBackOff"\}/);
+    assert.equal(k8sCrashLoop.intent, 'alert_threshold');
+    assert.match(
+      k8sCrashLoop.query,
+      /kube_pod_container_status_waiting_reason\{reason="CrashLoopBackOff"\}/
+    );
     assert.match(k8sCrashLoop.query, /== 1/);
   }
 
   const k8sReady = generatePromQLFromPrompt('Show unready Kubernetes pods');
   assert.equal(k8sReady.supported, true);
   if (k8sReady.supported) {
+    assert.equal(k8sReady.intent, 'alert_threshold');
     assert.match(k8sReady.query, /kube_pod_status_ready\{condition="true"\}/);
     assert.match(k8sReady.query, /== 0/);
   }
@@ -124,27 +244,8 @@ test('PromQL generator handles Thai and English prompts and Kubernetes expressio
   const k8sPhase = generatePromQLFromPrompt('Show pending Kubernetes pods');
   assert.equal(k8sPhase.supported, true);
   if (k8sPhase.supported) {
+    assert.equal(k8sPhase.intent, 'alert_threshold');
     assert.match(k8sPhase.query, /kube_pod_status_phase\{phase=~"Pending\|Unknown\|Failed"\} == 1/);
-  }
-});
-
-test('unsupported natural-language prompts never silently fall back to CPU queries', () => {
-  const prompts = [
-    'What is the weather tomorrow?',
-    'Write a poem about cats',
-    'วิธีทำต้มยำกุ้ง',
-    'Calculate quarterly revenue growth',
-  ];
-
-  for (const prompt of prompts) {
-    const res = generatePromQLFromPrompt(prompt);
-    assert.equal(res.supported, false);
-    if (!res.supported) {
-      assert.ok(res.reason.length > 0);
-      assert.equal(res.supportedCategories.length, SUPPORTED_QUERY_CATEGORIES.length);
-      assert.ok(res.suggestedPrompts.length > 0);
-      assert.doesNotMatch(res.reason, /node_cpu_seconds_total/);
-    }
   }
 });
 
@@ -209,67 +310,69 @@ test('Grafana dashboard JSON generator passes structural validation and catches 
     ),
   });
   const withNetParsed = JSON.parse(withNetJson);
-  const netPanel = withNetParsed.panels.find((p: { title: string }) => p.title === 'Network Throughput (Mbps)');
+  const netPanel = withNetParsed.panels.find(
+    (p: { title: string }) => p.title === 'Network Throughput (Mbps)'
+  );
   assert.ok(netPanel);
   assert.equal(netPanel.fieldConfig.defaults.unit, 'Mbits');
 
   // Negative validation cases
   assert.equal(validateGrafanaDashboardJson('{not json').valid, false);
-
-  const badSchema = { ...parsed, schemaVersion: 12 };
-  assert.equal(validateGrafanaDashboardJson(JSON.stringify(badSchema)).valid, false);
-
-  const badDs = {
-    ...parsed,
-    panels: [
-      {
-        ...parsed.panels[0],
-        datasource: { type: 'prometheus', uid: '${UNDECLARED}' },
-      },
-    ],
-  };
-  assert.equal(validateGrafanaDashboardJson(JSON.stringify(badDs)).valid, false);
-
-  const badGrid = {
-    ...parsed,
-    panels: [{ ...parsed.panels[0], gridPos: { x: 20, y: 0, w: 12, h: 8 } }],
-  };
-  assert.equal(validateGrafanaDashboardJson(JSON.stringify(badGrid)).valid, false);
-
-  const badThresholds = {
-    ...parsed,
-    panels: [
-      {
-        ...parsed.panels[0],
-        fieldConfig: {
-          defaults: {
-            unit: 'percent',
-            thresholds: {
-              mode: 'absolute',
-              steps: [
-                { color: 'green', value: null },
-                { color: 'orange', value: 90 },
-                { color: 'red', value: 70 },
-              ],
+  assert.equal(validateGrafanaDashboardJson(JSON.stringify({ ...parsed, schemaVersion: 12 })).valid, false);
+  assert.equal(
+    validateGrafanaDashboardJson(
+      JSON.stringify({
+        ...parsed,
+        panels: [{ ...parsed.panels[0], datasource: { type: 'prometheus', uid: '${UNDECLARED}' } }],
+      })
+    ).valid,
+    false
+  );
+  assert.equal(
+    validateGrafanaDashboardJson(
+      JSON.stringify({
+        ...parsed,
+        panels: [{ ...parsed.panels[0], gridPos: { x: 20, y: 0, w: 12, h: 8 } }],
+      })
+    ).valid,
+    false
+  );
+  assert.equal(
+    validateGrafanaDashboardJson(
+      JSON.stringify({
+        ...parsed,
+        panels: [
+          {
+            ...parsed.panels[0],
+            fieldConfig: {
+              defaults: {
+                unit: 'percent',
+                thresholds: {
+                  mode: 'absolute',
+                  steps: [
+                    { color: 'green', value: null },
+                    { color: 'orange', value: 90 },
+                    { color: 'red', value: 70 },
+                  ],
+                },
+              },
+              overrides: [],
             },
           },
-          overrides: [],
-        },
-      },
-    ],
-  };
-  assert.equal(validateGrafanaDashboardJson(JSON.stringify(badThresholds)).valid, false);
-
-  const emptyExpr = {
-    ...parsed,
-    panels: [
-      {
-        ...parsed.panels[0],
-        targets: [{ ...parsed.panels[0].targets[0], expr: '   ' }],
-      },
-    ],
-  };
-  assert.equal(validateGrafanaDashboardJson(JSON.stringify(emptyExpr)).valid, false);
+        ],
+      })
+    ).valid,
+    false
+  );
+  assert.equal(
+    validateGrafanaDashboardJson(
+      JSON.stringify({
+        ...parsed,
+        panels: [{ ...parsed.panels[0], targets: [{ ...parsed.panels[0].targets[0], expr: '   ' }] }],
+      })
+    ).valid,
+    false
+  );
 });
 
 test('Prometheus alert YAML serializer round-trips multiline annotations, special chars, and Thai text', () => {
@@ -293,19 +396,13 @@ test('Prometheus alert YAML serializer round-trips multiline annotations, specia
   };
 
   const trickyYaml = buildPrometheusAlertYaml([trickyRule], 'special_rules', '30s');
-  const roundTripReport = validatePrometheusAlertYaml(trickyYaml);
-  assert.equal(roundTripReport.valid, true);
+  assert.equal(validatePrometheusAlertYaml(trickyYaml).valid, true);
 
   const parsed = YAML.parse(trickyYaml) as {
     groups: Array<{
       name: string;
       interval: string;
-      rules: Array<{
-        alert: string;
-        expr: string;
-        for: string;
-        annotations: Record<string, string>;
-      }>;
+      rules: Array<{ alert: string; expr: string; annotations: Record<string, string> }>;
     }>;
   };
   assert.equal(parsed.groups[0].name, 'special_rules');
@@ -330,6 +427,58 @@ test('Prometheus alert YAML serializer round-trips multiline annotations, specia
     runbookUrl: '',
   });
   assert.equal(invalid.length, 4);
+});
+
+test('strict Zod schemas recover partial/corrupted state and reject secrets on import', () => {
+  // Partial corruption recovery keeps valid scenario/timeRange while resetting broken alertRules
+  const partial = parsePersistedDemoState({
+    version: 1,
+    scenario: 'api_outage',
+    timeRange: '24h',
+    savedQueries: [{ bad: true }],
+    dashboardConfig: 'not-an-object',
+    alertRules: 'broken',
+    completedIncidentActions: { 'INC-1': true },
+  });
+  assert.equal(partial.state.scenario, 'api_outage');
+  assert.equal(partial.state.timeRange, '24h');
+  assert.equal(partial.state.savedQueries.length, 0);
+  assert.equal(partial.state.alertRules.length, DEFAULT_ALERT_RULES.length);
+  assert.equal(partial.state.completedIncidentActions['INC-1'], true);
+  assert.ok(partial.warnings.length >= 3);
+
+  // Project export/import round-trip
+  const state = {
+    ...getDefaultDemoState(),
+    scenario: 'cpu_spike' as const,
+    timeRange: '6h' as const,
+  };
+  const exported = buildProjectExportJson(state);
+  const imported = validateAndParseProjectImport(exported);
+  assert.equal(imported.valid, true);
+  assert.equal(imported.state?.scenario, 'cpu_spike');
+  assert.equal(imported.state?.timeRange, '6h');
+
+  // Reject secret keys in import
+  const withSecretKey = JSON.stringify({
+    ...JSON.parse(exported),
+    apiKey: 'should-be-rejected',
+  });
+  const rejectedSecret = validateAndParseProjectImport(withSecretKey);
+  assert.equal(rejectedSecret.valid, false);
+  assert.ok(rejectedSecret.errors.some((e) => /secret|apiKey/i.test(e)));
+
+  // Reject credential pattern in import values
+  const withTokenPattern = exported.replace('observaai-prod-overview', 'AIzaSyDummySecretPattern1234567890');
+  const rejectedPattern = validateAndParseProjectImport(withTokenPattern);
+  assert.equal(rejectedPattern.valid, false);
+
+  // Reject malformed JSON and wrong schemaVersion
+  assert.equal(validateAndParseProjectImport('{not json').valid, false);
+  assert.equal(
+    validateAndParseProjectImport(JSON.stringify({ ...JSON.parse(exported), schemaVersion: 99 })).valid,
+    false
+  );
 });
 
 test('localStorage demo persistence handles save, load, corrupt payloads, and clear', () => {
@@ -364,7 +513,9 @@ test('localStorage demo persistence handles save, load, corrupt payloads, and cl
     assert.equal(loaded.completedIncidentActions['INC-1-0'], true);
 
     store.set(STORAGE_KEY, '{corrupted json');
-    assert.equal(loadDemoState().scenario, 'normal');
+    const recovered = loadDemoStateWithWarnings();
+    assert.equal(recovered.state.scenario, 'normal');
+    assert.ok(recovered.warnings.length > 0);
 
     clearDemoState();
     assert.equal(store.has(STORAGE_KEY), false);

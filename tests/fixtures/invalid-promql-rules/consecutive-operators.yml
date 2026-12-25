@@ -1,0 +1,10 @@
+groups:
+  - name: invalid_binary_operator
+    rules:
+      - alert: TrailingOperatorRule
+        expr: up == == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Consecutive comparison operators test fixture

@@ -1,0 +1,10 @@
+groups:
+  - name: invalid_label_matcher
+    rules:
+      - alert: MalformedMatcherRule
+        expr: http_requests_total{status="500} > 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Unterminated label matcher quote test fixture

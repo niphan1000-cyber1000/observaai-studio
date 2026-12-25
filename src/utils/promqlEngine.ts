@@ -1,6 +1,7 @@
 import type {
   PromQLAssistantResponse,
   PromQLDiagnostic,
+  PromQLIntent,
   PromQLValidation,
   SupportedQueryCategory,
 } from '../types/observability';
@@ -33,13 +34,13 @@ export const SUPPORTED_QUERY_CATEGORIES: SupportedQueryCategory[] = [
   {
     id: 'cpu',
     label: 'CPU Utilization',
-    description: 'Host CPU usage percentages and saturation thresholds.',
-    example: 'แสดง Server ที่ใช้ CPU เกิน 80%',
+    description: 'Host CPU usage visualization or saturation alert thresholds.',
+    example: 'Show CPU usage over 5m',
   },
   {
     id: 'memory',
     label: 'Memory / RAM',
-    description: 'Available vs total host memory pressure.',
+    description: 'Available vs total host memory utilization or pressure alerts.',
     example: 'Show hosts with memory usage above 85%',
   },
   {
@@ -57,14 +58,20 @@ export const SUPPORTED_QUERY_CATEGORIES: SupportedQueryCategory[] = [
   {
     id: 'latency',
     label: 'API Latency',
-    description: 'p50/p95/p99 histogram latency with explicit ms or s thresholds.',
+    description: 'p50/p95/p99 histogram latency visualization or explicit ms/s thresholds.',
     example: 'API p99 latency above 500ms',
   },
   {
-    id: 'errors',
+    id: 'http-5xx',
     label: 'HTTP 5xx Errors',
-    description: 'Server error ratio across HTTP requests.',
+    description: 'Explicit HTTP server error (5xx / 500 / 502 / 503 / 504) ratio.',
     example: 'Show services with HTTP 5xx error rate > 5% in 5m',
+  },
+  {
+    id: 'http-4xx',
+    label: 'HTTP 4xx Errors',
+    description: 'Explicit HTTP client error (4xx / 404 / 429) ratio.',
+    example: 'Show HTTP 4xx error rate over 10m',
   },
   {
     id: 'k8s-restarts',
@@ -87,7 +94,7 @@ export const SUPPORTED_QUERY_CATEGORIES: SupportedQueryCategory[] = [
   {
     id: 'k8s-phase',
     label: 'K8s Pod Status / Phase',
-    description: 'Pods stuck in Pending, Unknown, or Failed phases.',
+    description: 'Pods by lifecycle phase or stuck in Pending/Unknown/Failed.',
     example: 'Show pending Kubernetes pods',
   },
   {
@@ -95,6 +102,12 @@ export const SUPPORTED_QUERY_CATEGORIES: SupportedQueryCategory[] = [
     label: 'Target Availability',
     description: 'Down/unreachable Prometheus scrape targets.',
     example: 'Show down scrape targets',
+  },
+  {
+    id: 'metric-discovery',
+    label: 'Metric Discovery',
+    description: 'Discover available Prometheus metric names by domain.',
+    example: 'What Kubernetes pod metrics exist?',
   },
 ];
 
@@ -142,7 +155,6 @@ export function validatePromQL(query: string): PromQLValidation {
     };
   }
 
-  // Check balanced parentheses, braces, brackets and terminated quotes
   const pairs: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
   const closers = new Set([')', '}', ']']);
   const stack: string[] = [];
@@ -194,7 +206,6 @@ export function validatePromQL(query: string): PromQLValidation {
   const unquoted = stripStringLiterals(trimmed);
   const compact = unquoted.replace(/\s+/g, ' ').trim();
 
-  // Check empty parentheses
   if (/\(\s*\)/.test(unquoted)) {
     diagnostics.push({
       level: 'error',
@@ -202,7 +213,6 @@ export function validatePromQL(query: string): PromQLValidation {
     });
   }
 
-  // Check range vector duration literals inside []
   const bracketMatches = trimmed.match(/\[[^\]]*\]/g) || [];
   for (const m of bracketMatches) {
     const inner = m.slice(1, -1).trim();
@@ -224,7 +234,6 @@ export function validatePromQL(query: string): PromQLValidation {
     }
   }
 
-  // Check basic label selector matcher syntax inside {}
   const selectorMatches = trimmed.match(/\{[^}]*\}/g) || [];
   for (const sel of selectorMatches) {
     const inner = sel.slice(1, -1).trim();
@@ -248,7 +257,6 @@ export function validatePromQL(query: string): PromQLValidation {
     }
   }
 
-  // Check leading or trailing binary/comparison operators
   if (/^(?:\*|\/|%|==|!=|<=|>=|<|>|\^)/.test(compact)) {
     diagnostics.push({
       level: 'error',
@@ -262,7 +270,6 @@ export function validatePromQL(query: string): PromQLValidation {
     });
   }
 
-  // Check consecutive duplicate comparison/arithmetic operators
   if (/(?:==|!=|<=|>=|<|>|\*|\/|%)\s*(?:==|!=|<=|>=|<|>|\*|\/|%)/.test(unquoted)) {
     diagnostics.push({
       level: 'error',
@@ -270,7 +277,6 @@ export function validatePromQL(query: string): PromQLValidation {
     });
   }
 
-  // Detect functions and aggregation operators (including `avg by (instance) (...)`)
   const functionsUsed: string[] = [];
   const fnRegex = /\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:(?:by|without)\s*\([^)]*\)\s*)?\(/g;
   let match: RegExpExecArray | null;
@@ -289,7 +295,6 @@ export function validatePromQL(query: string): PromQLValidation {
     }
   }
 
-  // Best-practice hints
   if (/_total\b/.test(unquoted) && !/\b(rate|irate|increase)\s*\(/.test(unquoted)) {
     diagnostics.push({
       level: 'warning',
@@ -309,7 +314,7 @@ export function validatePromQL(query: string): PromQLValidation {
     diagnostics.push({
       level: 'info',
       message:
-        'Basic client-side checks passed (not a full Prometheus parser). Verify against a real Prometheus server before alerting.',
+        'Basic client-side checks passed (not a full Prometheus parser). Verify with promtool or a live Prometheus server before alerting.',
     });
   }
 
@@ -324,14 +329,12 @@ export function validatePromQL(query: string): PromQLValidation {
 }
 
 function formatDecimalSeconds(seconds: number): string {
-  // Round to 6 decimal places to eliminate IEEE-754 drift (e.g. 0.020000000000000004)
   const rounded = Math.round(seconds * 1_000_000) / 1_000_000;
   return Number.isInteger(rounded) ? String(rounded) : String(rounded);
 }
 
 /**
  * Parses latency thresholds strictly by explicit unit (ms vs s) with NO heuristic unit guessing.
- * Returns both the Prometheus seconds value and a human-readable display string.
  */
 export function parseLatencyThresholdSeconds(
   prompt: string,
@@ -339,7 +342,10 @@ export function parseLatencyThresholdSeconds(
 ): { seconds: string; display: string } {
   const cleaned = prompt
     .replace(/\bp(?:50|90|95|99)\b/gi, '')
-    .replace(/\b(?:in|over|for|last|during|within)\s+\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/gi, '');
+    .replace(
+      /\b(?:in|over|for|last|during|within)\s+\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/gi,
+      ''
+    );
 
   const msMatch = cleaned.match(
     /(\d+(?:\.\d+)?)\s*(?:ms|millis|milliseconds?|มิลลิวินาที)(?=$|\s|[,;.)\]%])/i
@@ -367,31 +373,54 @@ export function parseLatencyThresholdSeconds(
   return { seconds: fallbackStr, display: `${fallbackStr}s` };
 }
 
-function extractThreshold(prompt: string, fallback: number): number {
+function hasExplicitThreshold(prompt: string): boolean {
+  const lower = prompt.toLowerCase();
+  const withoutWindows = lower
+    .replace(/\b[1-5]xx\b/gi, '')
+    .replace(/\bp(?:50|90|95|99)\b/gi, '')
+    .replace(
+      /\b(?:in|over|for|last|during|within|ย้อนหลัง|ในช่วง|ใน)\s*\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|s|sec|secs|d|day|days)\b/gi,
+      ''
+    );
+
+  if (
+    /(?:>=|<=|>|<|!=|\balert\b|\btrigger\b|\bfire\b|\bwarn(?:ing)?\b|\bcritical\b|\bthreshold\b|\babove\b|\bover\s+\d|\bexceed\w*|\bmore\s+than\b|\bgreater\s+than\b|\bless\s+than\b|\bbelow\b|เกิน|มากกว่า|น้อยกว่า|ต่ำกว่า|แจ้งเตือน|เตือนเมื่อ)/i.test(
+      withoutWindows
+    )
+  ) {
+    return true;
+  }
+
+  // Explicit percentage, latency unit, or restart count threshold
+  if (/\d+(?:\.\d+)?\s*(?:%|ms|millis|milliseconds?|มิลลิวินาที|s\b|sec\b|secs\b|seconds?\b|วินาที|times\b|ครั้ง)/i.test(withoutWindows)) {
+    return true;
+  }
+
+  return false;
+}
+
+function extractThreshold(prompt: string): number | null {
   const cleaned = prompt
     .replace(/\b[1-5]xx\b/gi, '')
+    .replace(/\b(?:404|429|500|502|503|504)\b/g, '')
     .replace(/\bp(?:50|90|95|99)\b/gi, '')
     .replace(/\b\d+\s*(?:ms|s|sec|secs|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/gi, '');
 
-  const unitMatch = cleaned.match(/(\d+(?:\.\d+)?)\s*(%|(?:gb|gib|mb|mib)\b)/i);
+  const unitMatch = cleaned.match(/(\d+(?:\.\d+)?)\s*(%|(?:gb|gib|mb|mib)\b|times\b|ครั้ง)/i);
   if (unitMatch) {
     const n = Number(unitMatch[1]);
     if (Number.isFinite(n) && n > 0) return n;
   }
 
-  const cmpMatch = cleaned.match(/(?:>|>=|เกิน|มากกว่า|above|over|exceed\w*|more than)\s*(\d+(?:\.\d+)?)/i);
+  const cmpMatch = cleaned.match(
+    /(?:>=|<=|>|<|เกิน|มากกว่า|น้อยกว่า|ต่ำกว่า|above|over|exceed\w*|more than|greater than|less than|below)\s*(\d+(?:\.\d+)?)/i
+  );
   if (cmpMatch) {
     const n = Number(cmpMatch[1]);
     if (Number.isFinite(n) && n > 0) return n;
   }
 
-  const genericMatch = cleaned.match(/\b(\d+(?:\.\d+)?)\b/);
-  if (genericMatch) {
-    const n = Number(genericMatch[1]);
-    if (Number.isFinite(n) && n > 0) return n;
-  }
-
-  return fallback;
+  return null;
 }
 
 function extractWindow(prompt: string, fallback = '5m'): string {
@@ -417,6 +446,99 @@ function extractWindow(prompt: string, fallback = '5m'): string {
   return fallback;
 }
 
+function isMetricDiscoveryPrompt(lower: string): boolean {
+  return /(?:what\s+.*metrics?|which\s+.*metrics?|list\s+.*metrics?|find\s+.*metrics?|discover\s+.*metrics?|available\s+.*metrics?|metric\s+names?|metrics?\s+(?:exist|available|for)|มี\s*metric\s*อะไร|ชื่อ\s*metric|หา\s*metric|รายการ\s*metric|metric\s*สำหรับ)/i.test(
+    lower
+  );
+}
+
+function detectDomain(lower: string) {
+  return {
+    isCpu: /(cpu|ซีพียู|processor|compute\s*load)/i.test(lower),
+    isMemory: /\b(mem|memory|ram|oom|heap)\b|(หน่วยความจำ|แรม)/i.test(lower),
+    isDisk: /\b(disk|storage|filesystem|nvme|volume)\b|(ดิสก์|พื้นที่)/i.test(lower),
+    isCrashLoop: /(crashloop|crash\s*loop|backoff)/i.test(lower),
+    isPodRestart: /(restart|รีสตาร์ท|pod.*crash)/i.test(lower),
+    isPodReadiness: /(unready|not\s+ready|readiness|pod.*ready|พร้อมรับงาน|ไม่พร้อม)/i.test(lower),
+    isPodStatus:
+      /(pod.*status|pod.*phase|(?:pending|failed)\s+(?:kubernetes\s+|k8s\s+)?pod|สถานะ\s*pod|pod\s*ล่ม)/i.test(
+        lower
+      ),
+    isK8sGeneral: /\b(k8s|kubernetes|pod|pods|deployment|container)\b/i.test(lower),
+    // Explicit HTTP 5xx/4xx matching — never classify generic "error" as HTTP 5xx
+    isHttp5xx: /\b(5xx|http\s*5\d\d|500|502|503|504|server\s*error|internal\s*error)\b/i.test(lower),
+    isHttp4xx: /\b(4xx|http\s*4\d\d|404|429|client\s*error|rate\s*limit)\b/i.test(lower),
+    isLatency: /(latency|p50|p95|p99|response\s*time|ความหน่วง|ช้า)/i.test(lower),
+    isNetwork: /(network|traffic|bandwidth|throughput|เน็ตเวิร์ก|ทราฟฟิก)/i.test(lower),
+    isAvailability:
+      /(uptime|availability|scrape\s*target|\bdown\b|target.*up|พร้อมใช้งาน|เซิร์ฟเวอร์ล่ม)/i.test(
+        lower
+      ),
+    isGenericErrorOnly:
+      /\b(errors?|failures?|failed|broken|issue|problem)\b|(ข้อผิดพลาด|ล้มเหลว|พัง|ปัญหา)/i.test(
+        lower
+      ),
+    isHttpContext: /\b(http|api|request|endpoint|service|gateway)\b/i.test(lower),
+  };
+}
+
+/**
+ * Classifies a natural-language observability prompt into one of four explicit intents:
+ * visualization, alert_threshold, metric_discovery, or unsupported.
+ */
+export function classifyPromQLIntent(prompt: string): PromQLIntent {
+  const lower = prompt.trim().toLowerCase();
+  if (!lower) return 'unsupported';
+
+  const d = detectDomain(lower);
+
+  if (isMetricDiscoveryPrompt(lower)) {
+    const hasKnownDomain =
+      d.isCpu ||
+      d.isMemory ||
+      d.isDisk ||
+      d.isNetwork ||
+      d.isLatency ||
+      d.isHttp5xx ||
+      d.isHttp4xx ||
+      d.isK8sGeneral ||
+      d.isAvailability ||
+      d.isHttpContext;
+    return hasKnownDomain ? 'metric_discovery' : 'unsupported';
+  }
+
+  const hasSupportedMetric =
+    d.isCpu ||
+    d.isMemory ||
+    d.isDisk ||
+    d.isCrashLoop ||
+    d.isPodRestart ||
+    d.isPodReadiness ||
+    d.isPodStatus ||
+    d.isHttp5xx ||
+    d.isHttp4xx ||
+    d.isLatency ||
+    d.isNetwork ||
+    d.isAvailability;
+
+  if (!hasSupportedMetric) {
+    return 'unsupported';
+  }
+
+  // Condition-specific alerts always represent alert_threshold intent
+  if (
+    d.isCrashLoop ||
+    d.isPodReadiness ||
+    (d.isPodStatus && /(pending|failed|unknown|ล่ม)/i.test(lower)) ||
+    (d.isAvailability && /\b(down|unreachable|ล่ม)\b/i.test(lower)) ||
+    hasExplicitThreshold(prompt)
+  ) {
+    return 'alert_threshold';
+  }
+
+  return 'visualization';
+}
+
 export function generatePromQLFromPrompt(
   prompt: string,
   idSeed = 'q'
@@ -424,18 +546,23 @@ export function generatePromQLFromPrompt(
   const trimmed = prompt.trim();
   const lower = trimmed.toLowerCase();
   const windowStr = extractWindow(trimmed, '5m');
+  const d = detectDomain(lower);
+  const intent = classifyPromQLIntent(trimmed);
 
-  const isCpu = /(cpu|ซีพียู|processor|compute load)/i.test(lower);
-  const isMemory = /\b(mem|memory|ram|oom|heap)\b|(หน่วยความจำ|แรม)/i.test(lower);
-  const isDisk = /\b(disk|storage|filesystem|nvme|volume)\b|(ดิสก์|พื้นที่)/i.test(lower);
-  const isCrashLoop = /(crashloop|crash\s*loop|backoff)/i.test(lower);
-  const isPodRestart = /(restart|รีสตาร์ท|pod.*crash)/i.test(lower);
-  const isPodReadiness = /(unready|not\s+ready|readiness|pod.*ready|พร้อมรับงาน|ไม่พร้อม)/i.test(lower);
-  const isPodStatus = /(pod.*status|pod.*phase|(?:pending|failed)\s+(?:kubernetes\s+|k8s\s+)?pod|สถานะ\s*pod|pod\s*ล่ม)/i.test(lower);
-  const isErrorRate = /(error\s*rate|http\s*error|5xx|4xx|error|ข้อผิดพลาด|ล้มเหลว)/i.test(lower);
-  const isLatency = /(latency|p50|p95|p99|response\s*time|ช้า)/i.test(lower);
-  const isNetwork = /(network|traffic|bandwidth|throughput|เน็ตเวิร์ก|ทราฟฟิก)/i.test(lower);
-  const isAvailability = /(uptime|availability|scrape\s*target|\bdown\b|target.*up|พร้อมใช้งาน|เซิร์ฟเวอร์ล่ม)/i.test(lower);
+  // Explicit guard for ambiguous generic error prompts ("Show errors", "เกิดข้อผิดพลาด", etc.)
+  if (intent === 'unsupported') {
+    const isAmbiguousError = d.isGenericErrorOnly && !d.isHttp5xx && !d.isHttp4xx;
+    return {
+      supported: false,
+      intent: 'unsupported',
+      prompt: trimmed,
+      reason: isAmbiguousError
+        ? 'Generic error prompts are ambiguous and are never automatically mapped to HTTP 5xx. Please specify whether you mean HTTP 5xx server errors, HTTP 4xx client errors, Kubernetes CrashLoopBackOff, pod restarts, or down scrape targets.'
+        : 'This client-side demo generator only recognizes supported infrastructure, Kubernetes, HTTP 5xx/4xx, latency, and metric discovery queries. No fallback CPU query was generated.',
+      supportedCategories: SUPPORTED_QUERY_CATEGORIES,
+      suggestedPrompts: SAMPLE_PROMPTS,
+    };
+  }
 
   let title = '';
   let category = '';
@@ -444,7 +571,48 @@ export function generatePromQLFromPrompt(
   let recommendedUnit = 'percent';
   let alertSuggestion = '';
 
-  if (isCrashLoop) {
+  if (intent === 'metric_discovery') {
+    let pattern = '';
+    let label = '';
+    let guidance = '';
+
+    if (d.isCpu) {
+      pattern = 'node_cpu_.*|container_cpu_.*';
+      label = 'CPU';
+      guidance = 'Look for node_cpu_seconds_total (host) and container_cpu_usage_seconds_total (container).';
+    } else if (d.isMemory) {
+      pattern = 'node_memory_.*|container_memory_.*';
+      label = 'Memory';
+      guidance = 'Look for node_memory_MemAvailable_bytes, node_memory_MemTotal_bytes, and container_memory_working_set_bytes.';
+    } else if (d.isDisk) {
+      pattern = 'node_filesystem_.*|node_disk_.*';
+      label = 'Disk / Storage';
+      guidance = 'Look for node_filesystem_avail_bytes and node_filesystem_size_bytes (exclude tmpfs/overlay).';
+    } else if (d.isNetwork) {
+      pattern = 'node_network_.*|container_network_.*';
+      label = 'Network';
+      guidance = 'Look for node_network_receive_bytes_total and node_network_transmit_bytes_total.';
+    } else if (d.isK8sGeneral || d.isPodRestart || d.isPodReadiness || d.isPodStatus || d.isCrashLoop) {
+      pattern = 'kube_pod_.*|kube_node_.*';
+      label = 'Kubernetes';
+      guidance = 'Look for kube_pod_status_phase, kube_pod_status_ready, kube_pod_container_status_restarts_total, and kube_pod_container_status_waiting_reason.';
+    } else if (d.isHttp5xx || d.isHttp4xx || d.isLatency || d.isHttpContext) {
+      pattern = 'http_request.*';
+      label = 'HTTP / API';
+      guidance = 'Look for http_requests_total and http_request_duration_seconds_bucket.';
+    } else {
+      pattern = 'up|scrape_.*';
+      label = 'Availability';
+      guidance = 'Look for up, scrape_duration_seconds, and scrape_samples_scraped.';
+    }
+
+    title = `Discover ${label} Metrics`;
+    category = 'Metric Discovery';
+    query = `count by (__name__) ({__name__=~"${pattern}"})`;
+    explanation = `Lists active Prometheus metric names matching ${pattern} along with series counts. ${guidance}`;
+    recommendedUnit = 'short';
+    alertSuggestion = 'Discovery query — do not use directly as an alert rule.';
+  } else if (d.isCrashLoop) {
     title = 'Kubernetes CrashLoopBackOff Containers';
     category = 'Kubernetes';
     query = `max by (namespace, pod, container) (\n  kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}\n) == 1`;
@@ -452,16 +620,24 @@ export function generatePromQLFromPrompt(
       'Queries kube-state-metrics for containers actively waiting with reason CrashLoopBackOff, grouped by namespace, pod, and container.';
     recommendedUnit = 'short';
     alertSuggestion = 'for: 5m, severity: critical when value == 1';
-  } else if (isPodRestart) {
-    const threshold = extractThreshold(trimmed, 3);
+  } else if (d.isPodRestart) {
     const restartWindow = extractWindow(trimmed, '15m');
-    title = 'Kubernetes Pod Restart Spike';
+    const baseExpr = `sum by (namespace, pod, container) (\n  increase(kube_pod_container_status_restarts_total[${restartWindow}])\n)`;
+    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
+    if (threshold !== null) {
+      title = `Kubernetes Pod Restart Spike (> ${threshold})`;
+      query = `${baseExpr} > ${threshold}`;
+      explanation = `Counts container restart increments per namespace, pod, and container over ${restartWindow} and alerts above ${threshold} restarts.`;
+      alertSuggestion = `for: 5m, severity: critical when restarts > ${threshold}`;
+    } else {
+      title = `Kubernetes Pod Restarts (${restartWindow})`;
+      query = baseExpr;
+      explanation = `Visualizes container restart increments per namespace, pod, and container over ${restartWindow} without a threshold filter.`;
+      alertSuggestion = 'Optional alert: append > 3 with for: 5m.';
+    }
     category = 'Kubernetes';
-    query = `sum by (namespace, pod, container) (\n  increase(kube_pod_container_status_restarts_total[${restartWindow}])\n) > ${threshold}`;
-    explanation = `Counts container restart increments per namespace, pod, and container over ${restartWindow} using increase() and flags entries exceeding ${threshold} restarts.`;
     recommendedUnit = 'short';
-    alertSuggestion = `for: 5m, severity: critical when restarts > ${threshold}`;
-  } else if (isPodReadiness) {
+  } else if (d.isPodReadiness) {
     title = 'Unready Kubernetes Pods';
     category = 'Kubernetes';
     query = `max by (namespace, pod) (\n  kube_pod_status_ready{condition="true"}\n) == 0`;
@@ -469,83 +645,143 @@ export function generatePromQLFromPrompt(
       'Identifies Kubernetes pods whose Ready condition ("true") evaluates to 0, meaning they are failing readiness checks and excluded from Service endpoints.';
     recommendedUnit = 'short';
     alertSuggestion = 'for: 5m, severity: warning when value == 0';
-  } else if (isPodStatus) {
-    title = 'Non-Running Kubernetes Pods';
+  } else if (d.isPodStatus) {
+    if (intent === 'alert_threshold') {
+      title = 'Non-Running Kubernetes Pods';
+      query = `sum by (namespace, phase) (\n  kube_pod_status_phase{phase=~"Pending|Unknown|Failed"} == 1\n) > 0`;
+      explanation =
+        'Counts active pods whose current lifecycle phase equals Pending, Unknown, or Failed (filtering == 1 avoids counting zero-valued series from healthy pods).';
+      alertSuggestion = 'for: 10m, severity: warning';
+    } else {
+      title = 'Kubernetes Pods by Lifecycle Phase';
+      query = `sum by (namespace, phase) (\n  kube_pod_status_phase == 1\n)`;
+      explanation =
+        'Visualizes active Kubernetes pod counts grouped by namespace and phase (Running, Pending, Failed, Unknown, Succeeded) without a threshold filter.';
+      alertSuggestion = 'Optional alert: filter phase=~"Pending|Unknown|Failed" and append > 0.';
+    }
     category = 'Kubernetes';
-    query = `sum by (namespace, phase) (\n  kube_pod_status_phase{phase=~"Pending|Unknown|Failed"} == 1\n) > 0`;
-    explanation =
-      'Counts active pods whose current lifecycle phase equals Pending, Unknown, or Failed (filtering == 1 avoids counting zero-valued series from healthy pods).';
     recommendedUnit = 'short';
-    alertSuggestion = 'for: 10m, severity: warning';
-  } else if (isErrorRate) {
-    const threshold = extractThreshold(trimmed, 5);
-    title = 'HTTP 5xx Error Rate (%)';
+  } else if (d.isHttp5xx || d.isHttp4xx) {
+    const statusMatcher = d.isHttp4xx && !d.isHttp5xx ? '4..' : '5..';
+    const label = d.isHttp4xx && !d.isHttp5xx ? 'HTTP 4xx' : 'HTTP 5xx';
+    const baseExpr = `100 * (\n  sum by (service) (rate(http_requests_total{status=~"${statusMatcher}"}[${windowStr}]))\n  /\n  sum by (service) (rate(http_requests_total[${windowStr}]))\n)`;
+    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Service Golden Signals';
-    query = `100 * (\n  sum by (service) (rate(http_requests_total{status=~"5.."}[${windowStr}]))\n  /\n  sum by (service) (rate(http_requests_total[${windowStr}]))\n) > ${threshold}`;
-    explanation = `Divides the per-second rate of 5xx responses by total HTTP request rate over ${windowStr}, converts to a percentage, and flags services above ${threshold}%.`;
     recommendedUnit = 'percent';
-    alertSuggestion = `for: 5m, severity: critical when error rate > ${threshold}%`;
-  } else if (isLatency) {
+    if (threshold !== null) {
+      title = `${label} Error Rate > ${threshold}%`;
+      query = `${baseExpr} > ${threshold}`;
+      explanation = `Divides the per-second rate of ${label} responses by total HTTP request rate over ${windowStr}, converts to a percentage, and flags services above ${threshold}%.`;
+      alertSuggestion = `for: 5m, severity: ${statusMatcher === '5..' ? 'critical' : 'warning'} when error rate > ${threshold}%`;
+    } else {
+      title = `${label} Error Rate (%)`;
+      query = baseExpr;
+      explanation = `Visualizes the percentage of ${label} responses per service over ${windowStr} without a threshold filter.`;
+      alertSuggestion = `Optional alert: append > 5 (5xx) or > 10 (4xx) with for: 5m.`;
+    }
+  } else if (d.isLatency) {
     const quantile = /p99/i.test(lower) ? '0.99' : /p50/i.test(lower) ? '0.50' : '0.95';
-    const threshold = parseLatencyThresholdSeconds(trimmed, 0.5);
-    title = `API ${quantile === '0.99' ? 'p99' : quantile === '0.50' ? 'p50' : 'p95'} Request Latency`;
+    const pLabel = quantile === '0.99' ? 'p99' : quantile === '0.50' ? 'p50' : 'p95';
+    const baseExpr = `histogram_quantile(\n  ${quantile},\n  sum by (le, service) (rate(http_request_duration_seconds_bucket[${windowStr}]))\n)`;
     category = 'Service Golden Signals';
-    query = `histogram_quantile(\n  ${quantile},\n  sum by (le, service) (rate(http_request_duration_seconds_bucket[${windowStr}]))\n) > ${threshold.seconds}`;
-    explanation = `Computes the ${quantile === '0.99' ? '99th' : quantile === '0.50' ? '50th' : '95th'} percentile latency in seconds from histogram buckets over ${windowStr} and alerts above ${threshold.display}.`;
     recommendedUnit = 's';
-    alertSuggestion = `for: 5m, severity: warning above ${threshold.display}`;
-  } else if (isMemory) {
-    const threshold = extractThreshold(trimmed, 85);
-    title = `Server Memory Utilization > ${threshold}%`;
+    if (intent === 'alert_threshold') {
+      const threshold = parseLatencyThresholdSeconds(trimmed, 0.5);
+      title = `API ${pLabel} Latency > ${threshold.display}`;
+      query = `${baseExpr} > ${threshold.seconds}`;
+      explanation = `Computes the ${pLabel} latency in seconds from histogram buckets over ${windowStr} and alerts above ${threshold.display}.`;
+      alertSuggestion = `for: 5m, severity: warning above ${threshold.display}`;
+    } else {
+      title = `API ${pLabel} Request Latency (s)`;
+      query = baseExpr;
+      explanation = `Visualizes the ${pLabel} request latency in seconds from histogram buckets over ${windowStr} without a threshold filter.`;
+      alertSuggestion = 'Optional alert: append > 0.5 (500ms) or > 1 (1s) with for: 5m.';
+    }
+  } else if (d.isMemory) {
+    const baseExpr = `100 * (\n  1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)\n)`;
+    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Infrastructure';
-    query = `100 * (\n  1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)\n) > ${threshold}`;
-    explanation = `Calculates true used memory percentage per host by subtracting MemAvailable from MemTotal, returning instances above ${threshold}%.`;
     recommendedUnit = 'percent';
-    alertSuggestion = `for: 10m, severity: warning (> ${threshold}%)`;
-  } else if (isDisk) {
-    const threshold = extractThreshold(trimmed, 80);
-    title = `Filesystem Disk Usage > ${threshold}%`;
+    if (threshold !== null) {
+      title = `Server Memory Utilization > ${threshold}%`;
+      query = `${baseExpr} > ${threshold}`;
+      explanation = `Calculates true used memory percentage per host by subtracting MemAvailable from MemTotal and alerts above ${threshold}%.`;
+      alertSuggestion = `for: 10m, severity: warning (> ${threshold}%)`;
+    } else {
+      title = 'Server Memory Utilization (%)';
+      query = baseExpr;
+      explanation = 'Visualizes true used memory percentage per host using MemAvailable / MemTotal without a threshold filter.';
+      alertSuggestion = 'Optional alert: append > 85 with for: 10m.';
+    }
+  } else if (d.isDisk) {
+    const baseExpr = `100 * (\n  1 - (\n    node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}\n    /\n    node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}\n  )\n)`;
+    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Infrastructure';
-    query = `100 * (\n  1 - (\n    node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}\n    /\n    node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}\n  )\n) > ${threshold}`;
-    explanation = `Measures persistent disk utilization excluding ephemeral tmpfs/overlay mounts and flags volumes above ${threshold}%.`;
     recommendedUnit = 'percent';
-    alertSuggestion = `for: 15m, severity: warning (> ${threshold}%)`;
-  } else if (isNetwork) {
-    title = 'Network Receive Throughput (Mbps)';
+    if (threshold !== null) {
+      title = `Filesystem Disk Usage > ${threshold}%`;
+      query = `${baseExpr} > ${threshold}`;
+      explanation = `Measures persistent disk utilization excluding ephemeral tmpfs/overlay mounts and alerts above ${threshold}%.`;
+      alertSuggestion = `for: 15m, severity: warning (> ${threshold}%)`;
+    } else {
+      title = 'Filesystem Disk Usage (%)';
+      query = baseExpr;
+      explanation = 'Visualizes persistent disk utilization excluding ephemeral tmpfs/overlay mounts without a threshold filter.';
+      alertSuggestion = 'Optional alert: append > 80 with for: 15m.';
+    }
+  } else if (d.isNetwork) {
+    const baseExpr = `sum by (instance) (\n  rate(node_network_receive_bytes_total{device!="lo"}[${windowStr}]) * 8\n) / 1e6`;
+    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
     category = 'Infrastructure';
-    query = `sum by (instance) (\n  rate(node_network_receive_bytes_total{device!="lo"}[${windowStr}]) * 8\n) / 1e6`;
-    explanation = `Converts inbound byte counters on non-loopback interfaces over ${windowStr} into megabits per second (Mbps) per host.`;
     recommendedUnit = 'Mbits';
-    alertSuggestion = 'Compare against interface capacity baseline';
-  } else if (isAvailability) {
-    title = 'Unreachable Scrape Targets';
+    if (threshold !== null) {
+      title = `Network Receive Throughput > ${threshold} Mbps`;
+      query = `${baseExpr} > ${threshold}`;
+      explanation = `Converts inbound byte counters on non-loopback interfaces over ${windowStr} into Mbps and alerts above ${threshold} Mbps.`;
+      alertSuggestion = `for: 5m, severity: warning (> ${threshold} Mbps)`;
+    } else {
+      title = 'Network Receive Throughput (Mbps)';
+      query = baseExpr;
+      explanation = `Visualizes inbound traffic in megabits per second (Mbps) across non-loopback interfaces over ${windowStr}.`;
+      alertSuggestion = 'Compare against interface capacity baseline.';
+    }
+  } else if (d.isAvailability) {
     category = 'Availability';
-    query = `up == 0`;
-    explanation =
-      'Returns all Prometheus scrape targets currently failing health checks or unreachable from the scraper.';
     recommendedUnit = 'short';
-    alertSuggestion = 'for: 2m, severity: critical';
-  } else if (isCpu) {
-    const threshold = extractThreshold(trimmed, 80);
-    title = `Servers Using CPU > ${threshold}%`;
-    category = 'Infrastructure';
-    query = `100 * (\n  1 - avg by (instance) (\n    rate(node_cpu_seconds_total{mode="idle"}[${windowStr}])\n  )\n) > ${threshold}`;
-    explanation = `Computes the average idle CPU ratio over ${windowStr} across all cores per instance, subtracts from 1 to get busy percentage, and filters hosts above ${threshold}%.`;
-    recommendedUnit = 'percent';
-    alertSuggestion = `for: 5m, severity: critical when CPU > ${threshold}%`;
+    if (intent === 'alert_threshold') {
+      title = 'Unreachable Scrape Targets';
+      query = `up == 0`;
+      explanation =
+        'Returns all Prometheus scrape targets currently failing health checks or unreachable from the scraper.';
+      alertSuggestion = 'for: 2m, severity: critical';
+    } else {
+      title = 'Scrape Target Availability';
+      query = `up`;
+      explanation =
+        'Visualizes target scrape health (1 = up, 0 = down) across all configured Prometheus jobs.';
+      alertSuggestion = 'Optional alert: use up == 0 with for: 2m.';
+    }
   } else {
-    return {
-      supported: false,
-      prompt: trimmed,
-      reason:
-        'This client-side demo generator only recognizes supported infrastructure, Kubernetes, and HTTP Golden Signal queries. No fallback CPU query was generated.',
-      supportedCategories: SUPPORTED_QUERY_CATEGORIES,
-      suggestedPrompts: SAMPLE_PROMPTS,
-    };
+    const baseExpr = `100 * (\n  1 - avg by (instance) (\n    rate(node_cpu_seconds_total{mode="idle"}[${windowStr}])\n  )\n)`;
+    const threshold = intent === 'alert_threshold' ? extractThreshold(trimmed) : null;
+    category = 'Infrastructure';
+    recommendedUnit = 'percent';
+    if (threshold !== null) {
+      title = `Servers Using CPU > ${threshold}%`;
+      query = `${baseExpr} > ${threshold}`;
+      explanation = `Computes average busy CPU percentage over ${windowStr} per instance and alerts on hosts above ${threshold}%.`;
+      alertSuggestion = `for: 5m, severity: critical when CPU > ${threshold}%`;
+    } else {
+      title = 'Host CPU Utilization (%)';
+      query = baseExpr;
+      explanation = `Visualizes average busy CPU percentage over ${windowStr} across all cores per instance without a threshold filter.`;
+      alertSuggestion = 'Optional alert: append > 80 with for: 5m.';
+    }
   }
 
   return {
     supported: true,
+    intent,
     id: `${idSeed}-${Math.abs(hashString(prompt + query)).toString(36)}`,
     prompt: trimmed,
     title,
@@ -569,12 +805,12 @@ function hashString(str: string): number {
 }
 
 export const SAMPLE_PROMPTS = [
+  'Show CPU usage over 5m',
   'แสดง Server ที่ใช้ CPU เกิน 80%',
   'Show services with HTTP 5xx error rate > 5% in 5m',
+  'Show HTTP 4xx error rate over 10m',
+  'API p99 latency above 500ms',
   'Kubernetes pods restarting more than 3 times in 15m',
   'Show pods in CrashLoopBackOff',
-  'Show unready Kubernetes pods',
-  'API p99 latency above 500ms',
-  'Show hosts with memory usage above 85%',
-  'แสดง Disk ที่ใช้งานเกิน 80%',
+  'What Kubernetes pod metrics exist?',
 ];

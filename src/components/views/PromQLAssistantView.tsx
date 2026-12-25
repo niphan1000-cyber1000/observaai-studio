@@ -26,6 +26,12 @@ interface PromQLAssistantViewProps {
   onDeleteSavedQuery: (id: string) => void;
 }
 
+const INTENT_LABELS: Record<PromQLGenerationResult['intent'], string> = {
+  visualization: 'Visualization (no threshold)',
+  alert_threshold: 'Alert Threshold',
+  metric_discovery: 'Metric Discovery',
+};
+
 export function PromQLAssistantView({
   savedQueries,
   onSaveQuery,
@@ -258,12 +264,16 @@ export function PromQLAssistantView({
 
               <dl className="divide-y divide-slate-800 text-xs pt-2">
                 <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500">Detected Intent</dt>
+                  <dd className="text-cyan-400 font-medium">{INTENT_LABELS[response.intent]}</dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
                   <dt className="text-slate-500">Category</dt>
                   <dd className="text-slate-200 font-medium">{response.category}</dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-4">
                   <dt className="text-slate-500">Validation Scope</dt>
-                  <dd className="font-mono text-amber-400">Basic client-side</dd>
+                  <dd className="font-mono text-amber-400">Basic client-side (non-authoritative)</dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-4">
                   <dt className="text-slate-500">Recommended Unit</dt>

@@ -10,7 +10,9 @@
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/utils/observability.test.ts",
-    "validate:exports": "tsx scripts/validate-exports.ts"
+    "validate:exports": "tsx scripts/validate-exports.ts",
+    "validate:exports:ci": "tsx scripts/validate-exports.ts --require-promtool",
+    "test:grafana": "tsx scripts/test-grafana-integration.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -21,7 +23,8 @@
     "react-is": "^19.3.1",
     "recharts": "^3.11.3",
     "vite": "^8.3.0",
-    "yaml": "^2.9.1"
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

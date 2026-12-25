@@ -150,8 +150,15 @@ export interface PromQLValidation {
   functionsUsed: string[];
 }
 
+export type PromQLIntent =
+  | 'visualization'
+  | 'alert_threshold'
+  | 'metric_discovery'
+  | 'unsupported';
+
 export interface PromQLGenerationResult {
   supported: true;
+  intent: Exclude<PromQLIntent, 'unsupported'>;
   id: string;
   prompt: string;
   title: string;
@@ -173,6 +180,7 @@ export interface SupportedQueryCategory {
 
 export interface PromQLUnsupportedResult {
   supported: false;
+  intent: 'unsupported';
   prompt: string;
   reason: string;
   supportedCategories: SupportedQueryCategory[];

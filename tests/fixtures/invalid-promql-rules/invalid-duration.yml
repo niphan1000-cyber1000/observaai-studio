@@ -1,0 +1,10 @@
+groups:
+  - name: invalid_duration
+    rules:
+      - alert: InvalidDurationRule
+        expr: rate(node_cpu_seconds_total[bad]) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Invalid range vector duration test fixture

@@ -1,0 +1,10 @@
+groups:
+  - name: invalid_unclosed_paren
+    rules:
+      - alert: UnclosedParenRule
+        expr: sum(rate(http_requests_total[5m])
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Unclosed parenthesis test fixture

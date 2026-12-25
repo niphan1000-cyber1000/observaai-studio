@@ -1,0 +1,10 @@
+groups:
+  - name: invalid_empty_range
+    rules:
+      - alert: EmptyRangeVectorRule
+        expr: rate(http_requests_total[]) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Empty range vector test fixture
