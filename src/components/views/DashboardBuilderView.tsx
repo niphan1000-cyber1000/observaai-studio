@@ -204,6 +204,7 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
                 </label>
                 <input
                   id="new-panel-title"
+                  maxLength={200}
                   type="text"
                   value={newTitle}
                   aria-invalid={Boolean(formError)}
@@ -258,6 +259,7 @@ export function DashboardBuilderView({ config, onChange }: DashboardBuilderViewP
               </label>
               <input
                 id="new-panel-promql"
+                  maxLength={4000}
                 type="text"
                 value={newPromql}
                 aria-invalid={Boolean(formError)}
